@@ -39,6 +39,7 @@
   .total strong { font-size: 22px; }
   .total.ok strong { color: var(--ok); }
   .total.nok strong { color: var(--erro); }
+  .total.atencao strong { color: #b26a00; }
   .dica { font-size: 13px; color: var(--suave); }
   .enviar { width: 100%; padding: 14px; font-size: 16px; font-weight: 600; border: 0; border-radius: 6px;
             background: var(--acento); color: #fff; cursor: pointer; }
@@ -94,8 +95,8 @@ function cabecalho() {
 }
 
 function avisos() {
-  let h = '<div class="aviso info">Se o trabalho com clientes não somou 100% do seu tempo no mês, lance a diferença em <b>Prefácio</b>. ' +
-    'Se precisar ultrapassar 100%, fale com o RH' + (D.contato ? ' (' + esc(D.contato) + ')' : '') + ' antes de enviar.</div>';
+  let h = '<div class="aviso info">Registre o percentual real do seu tempo dedicado a cada cliente no mês. ' +
+    'O total pode ficar abaixo ou acima de 100%.</div>';
   if (D.situacao === 'aberto') h += '<div class="aviso info">Prazo para envio: até <b>' + esc(D.prazo) + '</b>.</div>';
   if (D.situacao === 'atrasado') h += '<div class="aviso alerta">O prazo terminou em ' + esc(D.prazo) +
       '. Seu envio será registrado como fora do prazo.</div>';
@@ -108,7 +109,7 @@ function avisos() {
 
 function formulario() {
   app.innerHTML = cabecalho() +
-    '<div class="card"><p class="dica" style="margin-top:0">Informe o percentual do seu tempo dedicado a cada cliente no mês. A soma deve ser 100%.</p>' +
+    '<div class="card"><p class="dica" style="margin-top:0">Informe o percentual do seu tempo dedicado a cada cliente no mês.</p>' +
     '<div id="linhas"></div>' +
     '<button class="adicionar" onclick="adicionar()">+ Adicionar cliente</button>' +
     '<div class="total" id="total"></div></div>' +
@@ -126,7 +127,7 @@ function desenharLinhas() {
     ).join('');
     return '<div class="linha">' +
       '<select onchange="mudarCliente(' + i + ', this.value)" aria-label="Cliente">' + opcoes + '</select>' +
-      '<div class="pct"><input type="number" inputmode="decimal" min="0" max="100" step="0.5" value="' +
+      '<div class="pct"><input type="number" inputmode="decimal" min="0" max="200" step="0.5" value="' +
         (l.pct === '' ? '' : l.pct) + '" oninput="mudarPct(' + i + ', this.value)" aria-label="Percentual"><span>%</span></div>' +
       '<button class="remover" onclick="remover(' + i + ')" title="Remover" aria-label="Remover">×</button></div>';
   }).join('');
@@ -145,20 +146,23 @@ function remover(i) {
 function problema() {
   const total = Math.round(linhas.reduce((s, l) => s + (Number(l.pct) || 0), 0) * 10) / 10;
   if (linhas.some(l => !l.codigo)) return { total, texto: 'Selecione o cliente em todas as linhas.' };
-  if (linhas.some(l => !(Number(l.pct) > 0 && Number(l.pct) <= 100))) return { total, texto: 'Informe um percentual entre 0 e 100 em todas as linhas.' };
-  if (Math.abs(total - 100) > 0.05) {
-    return { total, texto: total < 100
-      ? 'Faltam ' + fmt(100 - total) + '%. Complete com Prefácio.'
-      : 'Passou ' + fmt(total - 100) + '%. Para ultrapassar 100%, fale com o RH.' };
-  }
+  if (linhas.some(l => !(Number(l.pct) > 0 && Number(l.pct) <= 200))) return { total, texto: 'Informe um percentual entre 0,1 e 200 em todas as linhas.' };
   return { total, texto: '' };
+}
+
+/** Observação sobre o total (não bloqueia o envio). */
+function observacaoTotal(total) {
+  if (total > 100.05) return { classe: 'atencao', texto: 'Total acima de 100%. O excedente de ' + fmt(total - 100) + '% fica registrado.' };
+  if (total < 99.95) return { classe: 'atencao', texto: 'Total abaixo de 100%.' };
+  return { classe: 'ok', texto: 'Tudo certo.' };
 }
 
 function atualizarTotal() {
   const p = problema();
   const el = document.getElementById('total');
-  el.className = 'total ' + (p.texto ? 'nok' : 'ok');
-  el.innerHTML = '<span class="dica">' + (p.texto || 'Tudo certo.') + '</span><strong>' + fmt(p.total) + '%</strong>';
+  const o = observacaoTotal(p.total);
+  el.className = 'total ' + (p.texto ? 'nok' : o.classe);
+  el.innerHTML = '<span class="dica">' + (p.texto || o.texto) + '</span><strong>' + fmt(p.total) + '%</strong>';
   document.getElementById('btnEnviar').disabled = !!p.texto;
 }
 
@@ -191,7 +195,8 @@ function concluido(r) {
   app.innerHTML = '<div class="card" style="text-align:center"><div class="check">✓</div>' +
     '<p class="ola">Registro enviado</p><p class="mes">' + esc(r.mes) + (r.fora ? ' (fora do prazo)' : '') + '</p></div>' +
     '<div class="card"><table>' + r.resumo.map(x =>
-      '<tr><td>' + esc(x.cliente) + '</td><td>' + fmt(x.pct) + '%</td></tr>').join('') + '</table>' +
+      '<tr><td>' + esc(x.cliente) + '</td><td>' + fmt(x.pct) + '%</td></tr>').join('') +
+      '<tr><td>Total</td><td>' + fmt(r.resumo.reduce((s, x) => s + x.pct, 0)) + '%</td></tr></table>' +
     '<p class="dica">Você receberá a confirmação por e-mail. Se precisar corrigir, reenvie até o prazo; vale sempre o último envio.</p></div>' +
     '<button class="enviar secundario" onclick="inicio()">Corrigir registro</button>';
 }
