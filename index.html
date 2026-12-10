@@ -1,220 +1,1993 @@
-<!DOCTYPE html>
-<html lang="pt-BR">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex, nofollow">
-<title>Registro de horas | Prefácio</title>
-<style>
-  :root {
-    --escuro: #3c3c3c; --claro: #fbe5d9; --acento: #c8572f;
-    --ok: #2e7d32; --erro: #c62828; --borda: #e2ddd9; --texto: #2b2b2b; --suave: #6b6b6b;
+/**
+ * REGISTRO DE HORAS POR CLIENTE — Prefácio Comunicação
+ * Protótipo v1.12.1
+ *
+ * Abas criadas por "Configurar planilha":
+ *   Config        parâmetros (prazo, dias dos e-mails, remetente, URL do app)
+ *   Clientes      Contrato | Cliente | Código cliente | Empresa | Serviço | Vigência | Contrato ativo?
+ *                 Pode ficar em um arquivo separado (Config > "Planilha de clientes"), compartilhado com
+ *                 outras automações. Em branco, usa a aba Clientes desta planilha.
+ *   Funcionarios  Nome | E-mail | Área | Ativo | Token | Link individual | Link enviado em | Alocação |
+ *                 Cliente Exclusivo | Vínculo
+ *                 Com Config > "Planilha de colaboradores" preenchida, esta aba é uma CÓPIA sincronizada da
+ *                 planilha Colaboradores (Nome, E-mail, Área, Ativo, Alocação, Cliente Exclusivo, Vínculo).
+ *                 O cadastro é feito só lá; aqui ficam apenas Token, Link individual e Link enviado em,
+ *                 ligados a cada pessoa pelo e-mail. Quem sai da planilha Colaboradores fica aqui como inativo.
+ *                 Alocação: Geral ou Exclusivo. Exclusivo = contratação exclusiva para um contrato, informado em
+ *                 Cliente Exclusivo. Exclusivos não preenchem: não recebem convites/lembretes. O sistema gera,
+ *                 para cada mês com ponto importado, uma linha no Consolidado (Origem "Exclusivo") com as horas
+ *                 trabalhadas no contrato exclusivo; percentual = trabalhadas ÷ previstas (o que passar de 100%
+ *                 vira excedente, como para os demais).
+ *                 Vínculo: CLT, PJ, Temporário ou Bolsa (estágio). Todos, inclusive PJ, registram o percentual
+ *                 por cliente; PJ não tem ponto.
+ *   Lancamentos   base bruta, uma linha por cliente em cada envio (nunca editar à mão)
+ *   Painel        quem já lançou / quem falta no mês de referência
+ *   Consolidado   somente os lançamentos vigentes, todos os meses (gerado pelo script)
+ *   Cange         horas da equipe de criação por cliente, importadas do Cange (pasta Cange > aaaa_MM)
+ *   Horas por cliente  horas por mês, cliente e contrato, em colunas por área (coluna C de Funcionarios)
+ *   Totais mensais uma linha por funcionário e mês: total lançado e excedente acima de 100% (gerado pelo script)
+ *   Ponto         totais mensais do ponto por funcionário, importados do CSV do RHiD (pasta RHiD > aaaa > aaaa_MM)
+ *
+ * Regras:
+ *   - O mês de referência é sempre o mês anterior ao atual (em 1º/11 lança-se outubro).
+ *   - Lançamento aberto do dia 1 até o "Dia de fechamento" (inclusive).
+ *   - Depois do prazo: se "Aceitar fora do prazo" = Sim, aceita até o fim do mês com marcação;
+ *     se = Não, bloqueia.
+ *   - Cada reenvio substitui o anterior do mesmo mês (o anterior fica como "Substituído").
+ *   - O total do mês pode ficar abaixo ou acima de 100%. Fica registrado apenas o que o funcionário lançou.
+ *     O que passar de 100% vai para a coluna "Excedente (custo Prefácio)" da aba Totais mensais;
+ *     os clientes mantêm os percentuais lançados.
+ *   - Áreas em Config > "Áreas que não registram horas" (padrão: Administrativo) ficam fora do app: sem link,
+ *     convite ou lembrete, e não aparecem como pendentes no Painel.
+ *   - Funcionários das áreas listadas em Config > "Áreas que registram pelo Cange" (padrão: Arte) não usam o app:
+ *     não recebem link, convite nem lembrete, não aparecem como pendentes no Painel e o link deles não aceita envio.
+ *     As horas deles vêm do Cange.
+ *   - As abas geradas pelo sistema (Lancamentos, Painel, Consolidado, Totais mensais, Horas por cliente, Ponto, Cange, Listas)
+ *     ficam protegidas: só o dono da planilha (e o próprio script) pode alterá-las.
+ *   - O e-mail é a chave do funcionário nos lançamentos. Não altere o e-mail de quem já lançou
+ *     sem avisar o administrador.
+ */
+
+const TZ = 'America/Sao_Paulo';
+
+const ABAS = {
+  CONFIG: 'Config',
+  CLIENTES: 'Clientes',
+  FUNC: 'Funcionarios',
+  LANC: 'Lancamentos',
+  PAINEL: 'Painel',
+  CONSOL: 'Consolidado',
+  PONTO: 'Ponto',
+  TOTAIS: 'Totais mensais',
+  CANGE: 'Cange',
+  POR_CLIENTE: 'Horas por cliente',
+  LISTAS: 'Listas'
+};
+
+const CAB = {
+  CONFIG: ['Parâmetro', 'Valor', 'Observação'],
+  CLIENTES: ['Contrato', 'Cliente', 'Código cliente', 'Empresa', 'Serviço', 'Vigência', 'Contrato ativo?'],
+  FUNC: ['Nome', 'E-mail', 'Área', 'Ativo', 'Token', 'Link individual', 'Link enviado em', 'Alocação', 'Cliente Exclusivo', 'Vínculo'],
+  PONTO: ['Mês ref.', 'E-mail', 'Funcionário', 'Dias trabalhados', 'Horas previstas',
+          'Horas trabalhadas', 'Ponto %', 'Horas além da jornada', 'Banco de horas do mês', 'Saldo do banco',
+          'Dias afastados', 'Motivo do afastamento', 'Dias com falta', 'Origem', 'Importado em'],
+  LANC: ['Data/hora', 'Mês ref.', 'Funcionário', 'E-mail', 'Código cliente', 'Cliente', 'Contrato',
+         'Serviço', 'Percentual', 'ID do envio', 'Situação', 'Fora do prazo']
+};
+
+const CONFIG_PADRAO = [
+  ['Dia de fechamento', 5, 'Último dia (inclusive) para lançar o mês anterior'],
+  ['Envio automático de e-mails', 'Não', 'Sim: envia convite e lembrete nos dias abaixo. Não (ou em branco): nenhum convite ou lembrete automático'],
+  ['Dia do convite', 1, 'Dia do e-mail pedindo o preenchimento. Em branco ou 0: não envia'],
+  ['Dia do lembrete', 4, 'Dia do lembrete para quem ainda não enviou. Em branco ou 0: não envia'],
+  ['Hora dos e-mails', 8, 'Hora aproximada do envio automático (0 a 23). Após alterar, reinstale as automações'],
+  ['Aceitar fora do prazo', 'Sim', 'Sim: aceita após o fechamento, marcado como fora do prazo, até o fim do mês. Não: bloqueia'],
+  ['Nome do remetente', 'Prefácio Comunicação', 'Nome exibido nos e-mails'],
+  ['Responder para', 'maria.luiza@prefacio.com.br', 'Endereço que recebe respostas e dúvidas'],
+  ['URL do app', '', 'Cole aqui a URL terminada em /exec depois de publicar o app'],
+  ['Planilha de colaboradores', '', 'Link ou ID da planilha Colaboradores (cadastro). Em branco: o cadastro é feito na aba Funcionarios desta planilha'],
+  ['Aba de colaboradores', '', 'Nome da aba dentro da planilha Colaboradores. Em branco: usa a primeira aba'],
+  ['Planilha de clientes', '', 'Link ou ID do arquivo separado de clientes. Em branco: usa a aba Clientes desta planilha'],
+  ['Aba de clientes', 'Clientes', 'Nome da aba com os contratos dentro do arquivo de clientes'],
+  ['Áreas que não registram horas', 'Administrativo', 'Áreas (coluna C de Funcionarios) que não preenchem horas: sem link, convite ou lembrete. Separe por vírgula'],
+  ['Áreas fora de Horas por cliente', 'Diretoria, Gerência, Administrativo', 'Áreas que não entram na aba Horas por cliente (nem nas colunas, nem no total). Separe por vírgula'],
+  ['Áreas que registram pelo Cange', 'Arte', 'Áreas (coluna C de Funcionarios) que não preenchem pelo app. Separe por vírgula'],
+  ['Pasta do Cange', '', 'ID ou link da pasta Cange. Em branco: usa a pasta "Cange" ao lado da pasta RHiD'],
+  ['Pasta do ponto (RHiD)', '1s6SutIA4nCTdetwOneeq1ztRliywSJol', 'ID ou link da pasta RHiD no Drive. Estrutura: RHiD > aaaa > aaaa_MM > CSV exportado do RHiD'],
+  ['URL da página', '', 'Endereço da página de lançamento hospedada fora do Google (ex.: GitHub Pages). Se preenchido, os links dos funcionários usam este endereço']
+];
+
+/** Posição (0-based) das colunas da aba Lancamentos. */
+const L = { DATA: 0, MES: 1, NOME: 2, EMAIL: 3, COD_CLI: 4, CLIENTE: 5, CONTRATO: 6, SERVICO: 7,
+            PCT: 8, ID: 9, SIT: 10, FORA: 11 };
+
+const MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho',
+               'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+
+const COR_ESCURA = '#3c3c3c';
+const COR_CLARA = '#fbe5d9';
+
+/* =========================================================================
+ * MENU
+ * ========================================================================= */
+
+/**
+ * A planilha Gestão de Horas, sempre. O gatilho da planilha Colaboradores roda com ELA como planilha ativa,
+ * então o script nunca usa a planilha ativa diretamente: guarda o ID da Gestão de Horas (GESTAO_ID) quando
+ * é aberto ou acionado pelo menu e, a partir daí, abre sempre por esse ID.
+ */
+let cachePlanilha_ = null;
+function planilha_() {
+  if (cachePlanilha_) return cachePlanilha_;
+  const id = PropertiesService.getScriptProperties().getProperty('GESTAO_ID');
+  cachePlanilha_ = id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
+  return cachePlanilha_;
+}
+
+/** Registra esta planilha como a Gestão de Horas (chamado só a partir dela: abertura e menu). */
+function registrarPlanilhaGestao_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (ss) PropertiesService.getScriptProperties().setProperty('GESTAO_ID', ss.getId());
+  cachePlanilha_ = ss;
+}
+
+function onOpen() {
+  try { registrarPlanilhaGestao_(); } catch (e) { /* abertura simples sem permissão: ignora */ }
+  SpreadsheetApp.getUi()
+    .createMenu('Registro de horas')
+    .addItem('1. Configurar planilha', 'configurarPlanilha')
+    .addItem('2. Gerar links individuais', 'gerarLinks')
+    .addItem('3. Instalar automações de e-mail', 'instalarAutomacoes')
+    .addSeparator()
+    .addItem('Atualizar painel, consolidado, totais e lista de contratos', 'atualizarTudo')
+    .addItem('Regenerar link do funcionário selecionado', 'regenerarLinkSelecionado')
+    .addItem('Sincronizar funcionários (Colaboradores)', 'sincronizarFuncionariosManual')
+    .addItem('Importar ponto (RHiD)', 'importarPontoManual')
+    .addItem('Importar Cange', 'importarCangeManual')
+    .addItem('Proteger abas do sistema', 'protegerAbasManual')
+    .addSeparator()
+    .addItem('Enviar convites agora', 'enviarConvitesManual')
+    .addItem('Enviar lembretes agora', 'enviarLembretesManual')
+    .addToUi();
+}
+
+/* =========================================================================
+ * CONFIGURAÇÃO INICIAL
+ * ========================================================================= */
+
+function configurarPlanilha() {
+  registrarPlanilhaGestao_();
+  const ss = planilha_();
+  ss.setSpreadsheetTimeZone(TZ);
+
+  const cfg = criarAba_(ss, ABAS.CONFIG, CAB.CONFIG);
+  // Inclui parâmetros que ainda não existem, sem alterar os já preenchidos
+  const existentes = cfg.getLastRow() > 1
+    ? cfg.getRange(2, 1, cfg.getLastRow() - 1, 1).getValues().map(function (l) { return String(l[0]).trim(); })
+    : [];
+  const faltantes = CONFIG_PADRAO.filter(function (l) { return existentes.indexOf(l[0]) < 0; });
+  if (faltantes.length) {
+    cfg.getRange(cfg.getLastRow() + 1, 1, faltantes.length, 3).setValues(faltantes);
   }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: #f6f3f1; color: var(--texto);
-         font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; font-size: 15px; }
-  header { background: var(--escuro); color: #fff; padding: 14px 16px; }
-  header .marca { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; opacity: .75; }
-  header h1 { margin: 2px 0 0; font-size: 18px; font-weight: 600; }
-  main { max-width: 640px; margin: 0 auto; padding: 16px; }
-  .card { background: #fff; border: 1px solid var(--borda); border-radius: 8px; padding: 16px; margin-bottom: 14px; }
-  .ola { font-size: 17px; font-weight: 600; margin: 0 0 4px; }
-  .mes { color: var(--suave); margin: 0; }
-  .aviso { border-radius: 6px; padding: 10px 12px; margin-top: 12px; font-size: 14px; }
-  .aviso.info { background: var(--claro); }
-  .aviso.alerta { background: #fff3cd; }
-  .aviso.erro { background: #fdecea; color: var(--erro); }
-  .linha { display: grid; grid-template-columns: 1fr 92px 36px; gap: 8px; align-items: center; margin-bottom: 8px; }
-  select, input[type=number] { width: 100%; padding: 10px; font-size: 15px; border: 1px solid var(--borda);
-                               border-radius: 6px; background: #fff; color: var(--texto); }
-  .pct { position: relative; }
-  .pct input { padding-right: 24px; text-align: right; }
-  .pct span { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); color: var(--suave); }
-  .remover { border: 0; background: none; font-size: 20px; color: var(--suave); cursor: pointer; height: 40px; }
-  .remover:hover { color: var(--erro); }
-  .adicionar { border: 1px dashed var(--borda); background: none; width: 100%; padding: 10px; border-radius: 6px;
-               color: var(--acento); font-weight: 600; cursor: pointer; font-size: 14px; }
-  .total { display: flex; justify-content: space-between; align-items: baseline; margin-top: 14px;
-           padding-top: 12px; border-top: 1px solid var(--borda); }
-  .total strong { font-size: 22px; }
-  .total.ok strong { color: var(--ok); }
-  .total.nok strong { color: var(--erro); }
-  .total.atencao strong { color: #b26a00; }
-  .dica { font-size: 13px; color: var(--suave); }
-  .enviar { width: 100%; padding: 14px; font-size: 16px; font-weight: 600; border: 0; border-radius: 6px;
-            background: var(--acento); color: #fff; cursor: pointer; }
-  .enviar:disabled { background: #cfc8c3; cursor: not-allowed; }
-  .secundario { background: none; color: var(--acento); border: 1px solid var(--acento); margin-top: 10px; }
-  table { width: 100%; border-collapse: collapse; margin: 10px 0; }
-  td { padding: 8px 0; border-bottom: 1px solid var(--borda); }
-  td:last-child { text-align: right; font-weight: 600; }
-  .oculto { display: none; }
-  .check { font-size: 40px; color: var(--ok); line-height: 1; }
-</style>
-</head>
-<body>
-<header>
-  <div class="marca">Prefácio Comunicação</div>
-  <h1>Registro de horas por cliente</h1>
-</header>
-<main id="app"></main>
+  cfg.setColumnWidth(1, 180).setColumnWidth(2, 260).setColumnWidth(3, 520);
 
-<script>
-// =====================================================================
-// CONFIGURAÇÃO: cole entre as aspas a URL do app do Apps Script
-// (a mesma da aba Config, linha "URL do app", terminada em /exec)
-// =====================================================================
-const API_URL = 'https://script.google.com/macros/s/AKfycbwAwfogKAa82uWcc5t4l4g7aY2-GtLBDyvqjPGB1Euhl3P9V_-IlbIafO8ZAT0BMhCjIQ/exec';
-
-let D = {};
-const app = document.getElementById('app');
-let linhas = [];
-
-function esc(s) {
-  return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-}
-function fmt(n) { return String(Math.round(n * 10) / 10).replace('.', ','); }
-
-function inicio() {
-  if (D.erro) {
-    app.innerHTML = '<div class="card"><div class="aviso erro">' + esc(D.erro) + '</div></div>';
-    return;
+  if (!idPlanilhaClientes_(lerConfig_())) {          // clientes nesta planilha (sem arquivo separado)
+    arquivarEstruturaAntiga_(ss, ABAS.CLIENTES, CAB.CLIENTES);
+    const cli = criarAba_(ss, ABAS.CLIENTES, CAB.CLIENTES);
+    cli.getRange('A2:G').clearDataValidations();
+    cli.getRange('A2:A').setNumberFormat('@');
+    cli.getRange('F2:F').setNumberFormat('dd/MM/yyyy');
+    cli.setColumnWidth(1, 130).setColumnWidth(2, 300).setColumnWidth(3, 110).setColumnWidth(4, 80)
+       .setColumnWidth(5, 320).setColumnWidth(6, 100).setColumnWidth(7, 130);
   }
-  if (D.situacao === 'fechado') {
-    app.innerHTML = cabecalho() + '<div class="card"><div class="aviso erro">O lançamento de ' +
-      esc(D.mes) + ' está encerrado. Procure o RH.</div></div>';
-    return;
+
+  migrarAtuacaoParaVinculo_(ss);
+  const fun = criarAba_(ss, ABAS.FUNC, CAB.FUNC);
+  fun.getRange('D2:D1000').insertCheckboxes();
+  fun.getRange('G2:G').setNumberFormat('dd/MM/yyyy HH:mm');
+  fun.getRange('H2:H1000').setDataValidation(SpreadsheetApp.newDataValidation()
+    .requireValueInList(['Geral', 'Exclusivo'], true).setAllowInvalid(false).build());
+  fun.getRange('I2:I').setNumberFormat('@');
+  fun.getRange('J2:J1000').setDataValidation(SpreadsheetApp.newDataValidation()
+    .requireValueInList(VINCULOS, true).setAllowInvalid(false).build());
+  atualizarListaContratos();
+  fun.setColumnWidth(1, 240).setColumnWidth(2, 260).setColumnWidth(3, 160)
+     .setColumnWidth(5, 120).setColumnWidth(6, 520).setColumnWidth(7, 140).setColumnWidth(8, 110).setColumnWidth(9, 160).setColumnWidth(10, 110);
+
+  arquivarEstruturaAntiga_(ss, ABAS.LANC, CAB.LANC);
+  const lan = criarAba_(ss, ABAS.LANC, CAB.LANC);
+  lan.getRange('A2:A').setNumberFormat('dd/MM/yyyy HH:mm');
+  lan.getRange('B2:B').setNumberFormat('@');
+  lan.getRange('G2:G').setNumberFormat('@');
+  lan.getRange('I2:I').setNumberFormat('0.0%');
+
+  criarAba_(ss, ABAS.PAINEL, null);
+
+  // Ponto: uma linha por funcionário e mês, gerada pela importação do RHiD.
+  formatarAbaPonto_(abaPonto_(ss).sh);
+
+  criarAba_(ss, ABAS.CONSOL, null);
+  criarAba_(ss, ABAS.TOTAIS, null);
+
+  ['Página1', 'Sheet1', 'Planilha1'].forEach(function (n) {
+    const s = ss.getSheetByName(n);
+    if (s && s.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(s);
+  });
+
+  atualizarPainel();
+  atualizarConsolidado();
+  atualizarTotais();
+  try { protegerAbas_(); } catch (e) { console.error('Proteção: ' + e); }
+
+  ss.setActiveSheet(cfg);
+  alerta_('Planilha configurada.\n\nPróximos passos:\n' +
+    '1) Cadastre os clientes (código, nome, ativo).\n' +
+    '2) Cadastre os funcionários (nome, e-mail, área, ativo).\n' +
+    '3) Publique o app (Implantar > Nova implantação > App da Web) e cole a URL em Config.\n' +
+    '4) Use "Gerar links individuais" e depois "Instalar automações de e-mail".');
+}
+
+/**
+ * Se a aba existe com outra estrutura (versão anterior) e tem dados, ela é renomeada
+ * para "<nome> (antigo)" em vez de ser apagada, e uma aba nova é criada.
+ */
+function arquivarEstruturaAntiga_(ss, nome, cabecalho) {
+  const sh = ss.getSheetByName(nome);
+  if (!sh || sh.getLastRow() < 1) return;
+  const atual = sh.getRange(1, 1, 1, cabecalho.length).getValues()[0].map(function (c) { return String(c).trim(); });
+  if (atual.join('|') === cabecalho.join('|')) return;
+  if (sh.getLastRow() < 2) { sh.clear(); return; }
+  let novoNome = nome + ' (antigo)', n = 2;
+  while (ss.getSheetByName(novoNome)) novoNome = nome + ' (antigo ' + (n++) + ')';
+  sh.setName(novoNome);
+}
+
+/** Cria a aba se não existir e (re)escreve o cabeçalho, para incluir colunas novas. */
+function criarAba_(ss, nome, cabecalho) {
+  let sh = ss.getSheetByName(nome);
+  if (!sh) sh = ss.insertSheet(nome);
+  if (cabecalho) {
+    sh.getRange(1, 1, 1, cabecalho.length).setValues([cabecalho])
+      .setFontWeight('bold').setBackground(COR_ESCURA).setFontColor('#ffffff');
+    sh.setFrozenRows(1);
   }
-  linhas = D.linhas.length ? D.linhas.map(l => ({ codigo: l.codigo, pct: l.pct })) : [{ codigo: '', pct: '' }];
-  formulario();
+  return sh;
 }
 
-function cabecalho() {
-  return '<div class="card"><p class="ola">Olá, ' + esc(D.nome.split(' ')[0]) + '.</p>' +
-         '<p class="mes">Mês de referência: <b>' + esc(D.mes) + '</b></p>' + avisos() + '</div>';
+/* =========================================================================
+ * LEITURA DE DADOS
+ * ========================================================================= */
+
+/** Parâmetros em que "em branco" significa desligado (nunca usam o valor padrão). */
+const DESLIGA_SE_VAZIO = ['Envio automático de e-mails', 'Dia do convite', 'Dia do lembrete'];
+
+function lerConfig_() {
+  const sh = planilha_().getSheetByName(ABAS.CONFIG);
+  const cfg = {};
+  CONFIG_PADRAO.forEach(function (l) { cfg[l[0]] = l[1]; });
+  // Segurança: sem a linha "Envio automático de e-mails" na Config, nada é enviado automaticamente.
+  cfg['Envio automático de e-mails'] = 'Não';
+  if (sh && sh.getLastRow() > 1) {
+    sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues().forEach(function (l) {
+      const nome = String(l[0]).trim();
+      if (!nome) return;
+      if (l[1] !== '') cfg[nome] = l[1];
+      else if (DESLIGA_SE_VAZIO.indexOf(nome) >= 0) cfg[nome] = '';
+    });
+  }
+  return cfg;
 }
 
-function avisos() {
-  let h = '<div class="aviso info">Registre o percentual real do seu tempo dedicado a cada cliente no mês. ' +
-    'O total pode ficar abaixo ou acima de 100%.</div>';
-  if (D.situacao === 'aberto') h += '<div class="aviso info">Prazo para envio: até <b>' + esc(D.prazo) + '</b>.</div>';
-  if (D.situacao === 'atrasado') h += '<div class="aviso alerta">O prazo terminou em ' + esc(D.prazo) +
-      '. Seu envio será registrado como fora do prazo.</div>';
-  if (D.ultimoEnvio) h += '<div class="aviso info">Você já enviou este mês em ' + esc(D.ultimoEnvio) +
-      '. Se reenviar, o novo registro substitui o anterior.</div>';
-  else if (D.origem === 'anterior') h += '<div class="aviso info">Carregamos os clientes do seu último registro. ' +
-      'Confira e ajuste o que mudou.</div>';
-  return h;
+/** Verdadeiro só se o envio automático estiver ligado (Sim) e hoje for o dia configurado (1 a 31). */
+function diaDeEnvio_(cfg, parametro, dia) {
+  if (!/^s/i.test(String(cfg['Envio automático de e-mails'] || '').trim())) return false;
+  const d = Number(cfg[parametro]);
+  return d >= 1 && d <= 31 && d === dia;
 }
 
-function formulario() {
-  app.innerHTML = cabecalho() +
-    '<div class="card"><p class="dica" style="margin-top:0">Informe o percentual do seu tempo dedicado a cada cliente no mês.</p>' +
-    '<div id="linhas"></div>' +
-    '<button class="adicionar" onclick="adicionar()">+ Adicionar cliente</button>' +
-    '<div class="total" id="total"></div></div>' +
-    '<div id="msg"></div>' +
-    '<button class="enviar" id="btnEnviar" onclick="enviar()">Enviar registro</button>';
-  desenharLinhas();
+function ativo_(v) {
+  return v === true || /^s/i.test(String(v).trim());
 }
 
-function desenharLinhas() {
-  const usados = linhas.map(l => l.codigo);
-  document.getElementById('linhas').innerHTML = linhas.map((l, i) => {
-    const opcoes = '<option value="">Selecione o cliente</option>' + D.clientes.map(c =>
-      '<option value="' + esc(c.codigo) + '"' + (c.codigo === l.codigo ? ' selected' : '') +
-      (c.codigo !== l.codigo && usados.includes(c.codigo) ? ' disabled' : '') + '>' + esc(c.nome) + '</option>'
-    ).join('');
-    return '<div class="linha">' +
-      '<select onchange="mudarCliente(' + i + ', this.value)" aria-label="Cliente">' + opcoes + '</select>' +
-      '<div class="pct"><input type="number" inputmode="decimal" min="0" max="200" step="0.5" value="' +
-        (l.pct === '' ? '' : l.pct) + '" oninput="mudarPct(' + i + ', this.value)" aria-label="Percentual"><span>%</span></div>' +
-      '<button class="remover" onclick="remover(' + i + ')" title="Remover" aria-label="Remover">×</button></div>';
-  }).join('');
-  atualizarTotal();
+/**
+ * Lê o cadastro de contratos. Cada linha é um contrato (a chave de seleção é o código do contrato);
+ * o "Código cliente" identifica o cliente e se repete entre contratos do mesmo cliente.
+ * Um contrato aparece para lançamento quando "Contrato ativo?" = Sim e a vigência
+ * não terminou antes do início do mês de referência.
+ * O nome exibido é "Cliente – Serviço"; se dois contratos ativos tiverem o mesmo nome,
+ * o código do contrato é acrescentado para diferenciá-los.
+ */
+function lerClientes_() {
+  const sh = abaClientes_();
+  if (!sh || sh.getLastRow() < 2) return [];
+  const ref = mesReferencia_();
+  const inicioRef = new Date(Number(ref.chave.slice(0, 4)), Number(ref.chave.slice(5, 7)) - 1, 1);
+
+  const lista = sh.getRange(2, 1, sh.getLastRow() - 1, CAB.CLIENTES.length).getValues()
+    .filter(function (l) { return String(l[0]).trim() && String(l[1]).trim(); })
+    .map(function (l) {
+      const fim = lerData_(l[5]);
+      const c = {
+        codigo: String(l[0]).trim(),
+        cliente: limpar_(l[1]),
+        codCliente: String(l[2]).trim(),
+        empresa: String(l[3]).trim(),
+        servico: limpar_(l[4]),
+        fim: fim
+      };
+      c.ativo = ativo_(l[6]) && (!fim || fim >= inicioRef);
+      c.nome = c.servico ? c.cliente + ' – ' + c.servico : c.cliente;
+      return c;
+    });
+
+  const contagem = {};
+  lista.forEach(function (c) { if (c.ativo) contagem[c.nome.toLowerCase()] = (contagem[c.nome.toLowerCase()] || 0) + 1; });
+  lista.forEach(function (c) {
+    if (c.ativo && contagem[c.nome.toLowerCase()] > 1) c.nome += ' (' + c.codigo + ')';
+  });
+  return lista.sort(function (a, b) { return a.nome.localeCompare(b.nome, 'pt-BR'); });
 }
 
-function mudarCliente(i, v) { linhas[i].codigo = v; desenharLinhas(); }
-function mudarPct(i, v) { linhas[i].pct = v === '' ? '' : Number(v.replace(',', '.')); atualizarTotal(); }
-function adicionar() { linhas.push({ codigo: '', pct: '' }); desenharLinhas(); }
-function remover(i) {
-  linhas.splice(i, 1);
-  if (!linhas.length) linhas.push({ codigo: '', pct: '' });
-  desenharLinhas();
+function idPlanilhaClientes_(cfg) {
+  const v = String(cfg['Planilha de clientes'] || '').trim();
+  if (!v) return '';
+  const m = v.match(/\/d\/([A-Za-z0-9_-]+)/);
+  return m ? m[1] : v;
 }
 
-function problema() {
-  const total = Math.round(linhas.reduce((s, l) => s + (Number(l.pct) || 0), 0) * 10) / 10;
-  if (linhas.some(l => !l.codigo)) return { total, texto: 'Selecione o cliente em todas as linhas.' };
-  if (linhas.some(l => !(Number(l.pct) > 0 && Number(l.pct) <= 200))) return { total, texto: 'Informe um percentual entre 0,1 e 200 em todas as linhas.' };
-  return { total, texto: '' };
+let cacheAbaClientes_ = null;
+
+/**
+ * Aba de contratos: no arquivo separado (Config > "Planilha de clientes") ou, se em branco, nesta planilha.
+ * Confere o cabeçalho (mesmas 7 colunas, na mesma ordem) para não ler dados trocados.
+ */
+function abaClientes_() {
+  if (cacheAbaClientes_) return cacheAbaClientes_;
+  const cfg = lerConfig_();
+  const id = idPlanilhaClientes_(cfg);
+  if (!id) return (cacheAbaClientes_ = planilha_().getSheetByName(ABAS.CLIENTES));
+  const nomeAba = String(cfg['Aba de clientes'] || ABAS.CLIENTES).trim();
+  let arq;
+  try { arq = SpreadsheetApp.openById(id); }
+  catch (e) { throw new Error('Não foi possível abrir a planilha de clientes (Config > Planilha de clientes). Confira o link e o acesso da conta.'); }
+  const sh = arq.getSheetByName(nomeAba);
+  if (!sh) throw new Error('A aba "' + nomeAba + '" não existe na planilha de clientes "' + arq.getName() + '".');
+  const cab = sh.getRange(1, 1, 1, CAB.CLIENTES.length).getValues()[0].map(function (c) { return normNome_(c); });
+  const esperado = CAB.CLIENTES.map(normNome_);
+  if (cab.join('|') !== esperado.join('|')) {
+    throw new Error('A aba "' + nomeAba + '" da planilha de clientes precisa ter, nas colunas A a G: ' + CAB.CLIENTES.join(' | ') + '.');
+  }
+  return (cacheAbaClientes_ = sh);
 }
 
-/** Observação sobre o total (não bloqueia o envio). */
-function observacaoTotal(total) {
-  if (total > 100.05) return { classe: 'atencao', texto: 'Total acima de 100%. O excedente de ' + fmt(total - 100) + '% fica registrado.' };
-  if (total < 99.95) return { classe: 'atencao', texto: 'Total abaixo de 100%.' };
-  return { classe: 'ok', texto: 'Tudo certo.' };
+function limpar_(v) { return String(v || '').replace(/\s+/g, ' ').trim(); }
+
+/** Aceita data do Sheets ou texto dd/mm/aaaa. */
+function lerData_(v) {
+  if (v instanceof Date && !isNaN(v)) return v;
+  const r = String(v || '').trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  return r ? new Date(Number(r[3]), Number(r[2]) - 1, Number(r[1])) : null;
 }
 
-function atualizarTotal() {
-  const p = problema();
-  const el = document.getElementById('total');
-  const o = observacaoTotal(p.total);
-  el.className = 'total ' + (p.texto ? 'nok' : o.classe);
-  el.innerHTML = '<span class="dica">' + (p.texto || o.texto) + '</span><strong>' + fmt(p.total) + '%</strong>';
-  document.getElementById('btnEnviar').disabled = !!p.texto;
-}
-
-function enviar() {
-  const btn = document.getElementById('btnEnviar');
-  btn.disabled = true; btn.textContent = 'Enviando...';
-  document.getElementById('msg').innerHTML = '';
-  fetch(API_URL, {
-    method: 'POST',
-    credentials: 'omit',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ acao: 'salvar', token: D.token, linhas: linhas.map(l => ({ codigo: l.codigo, pct: Number(l.pct) })) })
-  })
-    .then(r => r.json())
-    .then(r => {
-      if (!r.ok) throw new Error(r.erro || 'Não foi possível enviar.');
-      concluido(r.resultado);
+function lerFuncionarios_() {
+  const sh = planilha_().getSheetByName(ABAS.FUNC);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, CAB.FUNC.length).getValues()
+    .map(function (l, i) {
+      return {
+        linha: i + 2,
+        nome: String(l[0]).trim(),
+        email: String(l[1]).trim().toLowerCase(),
+        area: String(l[2]).trim(),
+        ativo: ativo_(l[3]),
+        token: String(l[4]).trim(),
+        enviadoEm: l[6],
+        alocacao: String(l[7] || 'Geral').trim(),
+        vinculo: String(l[9] || 'CLT').trim(),
+        exclusivo: codigoContrato_(l[8])
+      };
     })
-    .catch(err => {
-      document.getElementById('msg').innerHTML = '<div class="card"><div class="aviso erro">' +
-        esc(err && err.message && err.message !== 'Failed to fetch' ? err.message
-            : 'Falha de conexão. Verifique sua internet e tente novamente.') + '</div></div>';
-      btn.textContent = 'Enviar registro'; atualizarTotal();
+    .filter(function (f) { return f.nome; });
+}
+
+const VINCULOS = ['CLT', 'PJ', 'Temporário', 'Bolsa'];
+
+/**
+ * Migração da versão 1.0: a coluna H "Atuação" (Geral/Estágio/Exclusivo) vira "Alocação" (Geral/Exclusivo)
+ * e o vínculo passa para a nova coluna J. "Estágio" vira Alocação Geral + Vínculo Bolsa; os demais recebem CLT
+ * (ajuste PJ e Temporário manualmente depois).
+ */
+function migrarAtuacaoParaVinculo_(ss) {
+  const sh = ss.getSheetByName(ABAS.FUNC);
+  if (!sh || sh.getLastRow() < 2) return;
+  if (String(sh.getRange(1, 8).getValue()).trim() !== 'Atuação') return;
+  const n = sh.getLastRow() - 1;
+  sh.getRange(2, 8, n, 1).clearDataValidations();
+  const vals = sh.getRange(2, 1, n, 10).getValues();
+  const h = [], j = [];
+  vals.forEach(function (l) {
+    const atu = String(l[7] || '').trim();
+    const temNome = String(l[0]).trim() || String(l[1]).trim();
+    if (/^est[aá]gi/i.test(atu)) { h.push(['Geral']); j.push(['Bolsa']); }
+    else { h.push([atu || (temNome ? 'Geral' : '')]); j.push([String(l[9] || '').trim() || (temNome ? 'CLT' : '')]); }
+  });
+  sh.getRange(2, 8, n, 1).setValues(h);
+  sh.getRange(2, 10, n, 1).setValues(j);
+}
+
+/** Lista de áreas (normalizadas) de um parâmetro da Config separado por vírgula. */
+function areasConfig_(cfg, parametro) {
+  return String((cfg || lerConfig_())[parametro] || '').split(',').map(normNome_).filter(String);
+}
+
+/** Funcionário de área que não registra horas (ex.: Administrativo). */
+function semRegistroDeHoras_(f, cfg) {
+  return areasConfig_(cfg, 'Áreas que não registram horas').indexOf(normNome_(f.area)) >= 0;
+}
+
+/** Funcionário de área que registra as horas pelo Cange (não usa o app). */
+function registraPeloCange_(f, cfg) {
+  const areas = String((cfg || lerConfig_())['Áreas que registram pelo Cange'] || '')
+    .split(',').map(normNome_).filter(String);
+  return areas.indexOf(normNome_(f.area)) >= 0;
+}
+
+/** Não preenche pelo app: exclusivo de contrato, área do Cange ou área que não registra horas. */
+function foraDoApp_(f, cfg) {
+  return ehExclusivo_(f) || registraPeloCange_(f, cfg) || semRegistroDeHoras_(f, cfg);
+}
+
+function ehExclusivo_(f) {
+  return /^exclusiv/i.test(String(f.alocacao || '').trim());
+}
+
+function buscarFuncionario_(token) {
+  if (!token) return null;
+  const f = lerFuncionarios_().filter(function (x) { return x.token === token; })[0];
+  return f && f.ativo && f.email ? f : null;
+}
+
+/** Linhas vigentes da base de lançamentos. */
+function lerVigentes_() {
+  const sh = planilha_().getSheetByName(ABAS.LANC);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, CAB.LANC.length).getValues()
+    .filter(function (l) { return l[L.SIT] === 'Vigente'; })
+    .map(function (l) {
+      return {
+        data: l[L.DATA], mes: String(l[L.MES]), nome: l[L.NOME], email: String(l[L.EMAIL]).toLowerCase(),
+        codCliente: String(l[L.COD_CLI]), cliente: l[L.CLIENTE], codigo: String(l[L.CONTRATO]),
+        servico: l[L.SERVICO], pct: Number(l[L.PCT]), id: l[L.ID], fora: l[L.FORA] === 'Sim'
+      };
     });
 }
 
-function concluido(r) {
-  D.linhas = r.resumo.map(x => ({ codigo: x.codigo, pct: x.pct }));
-  D.ultimoEnvio = 'agora';
-  app.innerHTML = '<div class="card" style="text-align:center"><div class="check">✓</div>' +
-    '<p class="ola">Registro enviado</p><p class="mes">' + esc(r.mes) + (r.fora ? ' (fora do prazo)' : '') + '</p></div>' +
-    '<div class="card"><table>' + r.resumo.map(x =>
-      '<tr><td>' + esc(x.cliente) + '</td><td>' + fmt(x.pct) + '%</td></tr>').join('') +
-      '<tr><td>Total</td><td>' + fmt(r.resumo.reduce((s, x) => s + x.pct, 0)) + '%</td></tr></table>' +
-    '<p class="dica">Você receberá a confirmação por e-mail. Se precisar corrigir, reenvie até o prazo; vale sempre o último envio.</p></div>' +
-    '<button class="enviar secundario" onclick="inicio()">Corrigir registro</button>';
+/* =========================================================================
+ * CALENDÁRIO
+ * ========================================================================= */
+
+function partesHoje_() {
+  const d = new Date();
+  return {
+    dia: Number(Utilities.formatDate(d, TZ, 'd')),
+    mes: Number(Utilities.formatDate(d, TZ, 'M')),
+    ano: Number(Utilities.formatDate(d, TZ, 'yyyy'))
+  };
 }
 
-function carregar() {
-  const id = new URLSearchParams(location.search).get('id') || '';
-  if (!id) { D = { erro: 'Link incompleto. Use o link pessoal enviado por e-mail.' }; inicio(); return; }
-  app.innerHTML = '<div class="card"><p class="mes">Carregando seus dados...</p></div>';
-  fetch(API_URL + '?api=dados&id=' + encodeURIComponent(id), { credentials: 'omit' })
-    .then(r => r.json())
-    .then(dados => { D = dados; inicio(); })
-    .catch(() => {
-      app.innerHTML = '<div class="card"><div class="aviso erro">Não foi possível carregar seus dados. ' +
-        'Verifique sua internet e recarregue a página.</div></div>';
+/** Mês de referência = mês anterior ao atual. */
+function mesReferencia_() {
+  const h = partesHoje_();
+  const ano = h.mes === 1 ? h.ano - 1 : h.ano;
+  const mes = h.mes === 1 ? 12 : h.mes - 1;
+  return {
+    chave: ano + '-' + (mes < 10 ? '0' : '') + mes,
+    rotulo: MESES[mes - 1] + '/' + ano
+  };
+}
+
+/** 'aberto' | 'atrasado' | 'fechado' */
+function situacaoPeriodo_(cfg) {
+  if (partesHoje_().dia <= Number(cfg['Dia de fechamento'])) return 'aberto';
+  return ativo_(cfg['Aceitar fora do prazo']) ? 'atrasado' : 'fechado';
+}
+
+function textoPrazo_(cfg) {
+  const h = partesHoje_();
+  return Number(cfg['Dia de fechamento']) + ' de ' + MESES[h.mes - 1];
+}
+
+function formatarData_(d) {
+  return d instanceof Date ? Utilities.formatDate(d, TZ, "dd/MM/yyyy 'às' HH:mm") : '';
+}
+
+/** URL pública do app. Só aceita a URL de produção (terminada em /exec). */
+function urlApp_(cfg) {
+  const url = String(cfg['URL do app'] || '').trim();
+  if (/\/exec$/.test(url)) return url;
+  try {
+    const u = ScriptApp.getService().getUrl() || '';
+    return /\/exec$/.test(u) ? u : '';
+  } catch (e) { return ''; }
+}
+
+/**
+ * Endereço usado nos links dos funcionários: a página externa, se configurada;
+ * caso contrário, o próprio app do Apps Script.
+ */
+function urlLinks_(cfg) {
+  const pagina = String(cfg['URL da página'] || '').trim();
+  if (/^https:\/\//.test(pagina)) return pagina;
+  return urlApp_(cfg);
+}
+
+/* =========================================================================
+ * LINKS INDIVIDUAIS
+ * ========================================================================= */
+
+function novoToken_() {
+  return Utilities.getUuid().replace(/-/g, '').slice(0, 12);
+}
+
+/**
+ * Gera token para quem ainda não tem e monta os links (se o app já estiver publicado).
+ * Em seguida, oferece enviar o e-mail com o link para quem ainda não o recebeu.
+ */
+function gerarLinks() {
+  sincronizarFuncionarios_();
+  const cfg = lerConfig_();
+  const url = urlLinks_(cfg);
+  const sh = planilha_().getSheetByName(ABAS.FUNC);
+  const funcs = lerFuncionarios_();
+  let novos = 0;
+  funcs.forEach(function (f) {
+    if (!f.token) {
+      f.token = novoToken_();
+      sh.getRange(f.linha, 5).setValue(f.token);
+      novos++;
+    }
+    if (url) sh.getRange(f.linha, 6).setValue(url + '?id=' + f.token);
+  });
+  SpreadsheetApp.flush();
+
+  if (!url) {
+    alerta_(novos + ' token(s) gerado(s).\n\nOs links e os e-mails serão criados quando o app for publicado ' +
+            'e a URL (terminada em /exec) estiver na aba Config. Depois disso, use "Gerar links individuais" de novo.');
+    return;
+  }
+
+  const pendentes = funcs.filter(function (f) { return f.ativo && f.email && !f.enviadoEm && !foraDoApp_(f, cfg); });
+  if (!pendentes.length) {
+    alerta_(novos + ' token(s) novo(s). Links atualizados. Todos os funcionários ativos já receberam o link.');
+    return;
+  }
+  if (!confirmar_(novos + ' token(s) novo(s). Links atualizados.\n\n' + pendentes.length +
+                  ' funcionário(s) ativo(s) ainda não receberam o link por e-mail:\n' +
+                  pendentes.slice(0, 10).map(function (f) { return '• ' + f.nome; }).join('\n') +
+                  (pendentes.length > 10 ? '\n• ...' : '') + '\n\nEnviar agora?')) return;
+
+  const enviados = enviarLinks_(pendentes, cfg, url, false);
+  alerta_(enviados + ' e-mail(s) com o link enviado(s).');
+}
+
+/** Envia o e-mail com o link individual e registra a data na coluna G. */
+function enviarLinks_(lista, cfg, url, regenerado) {
+  if (lista.length > MailApp.getRemainingDailyQuota()) {
+    throw new Error('Cota diária de e-mails insuficiente para ' + lista.length + ' envios. Tente amanhã.');
+  }
+  const sh = planilha_().getSheetByName(ABAS.FUNC);
+  let n = 0;
+  lista.forEach(function (f) {
+    const paragrafos = regenerado
+      ? ['Seu link para o registro mensal de horas por cliente foi atualizado. O link anterior deixou de funcionar.']
+      : ['A partir de agora, o registro mensal das suas horas por cliente será feito por um formulário on-line.',
+         'Este é o seu <b>link pessoal e fixo</b>. Guarde este e-mail ou salve o link nos favoritos. ' +
+         'Todo dia ' + cfg['Dia do convite'] + ' você também receberá um e-mail com ele.'];
+    paragrafos.push('Em caso de dúvidas, responda a este e-mail.');
+    enviarEmail_(cfg, f.email,
+      regenerado ? 'Seu novo link para o registro de horas' : 'Seu link para o registro de horas por cliente',
+      emailHtml_('Olá, ' + primeiroNome_(f.nome) + '.', paragrafos, url + '?id=' + f.token, 'Abrir meu registro'));
+    sh.getRange(f.linha, 7).setValue(new Date());
+    n++;
+  });
+  return n;
+}
+
+function regenerarLinkSelecionado() {
+  const ss = planilha_();
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();   // seleção do usuário (menu)
+  const linha = sh.getActiveRange().getRow();
+  if (sh.getName() !== ABAS.FUNC || linha < 2) {
+    alerta_('Selecione uma célula na linha do funcionário, na aba ' + ABAS.FUNC + '.');
+    return;
+  }
+  const nome = sh.getRange(linha, 1).getValue();
+  if (!confirmar_('O link atual de "' + nome + '" deixará de funcionar. Continuar?')) return;
+
+  const token = novoToken_();
+  sh.getRange(linha, 5).setValue(token);
+  sh.getRange(linha, 7).clearContent();
+  const cfg = lerConfig_();
+  const url = urlLinks_(cfg);
+  if (!url) {
+    alerta_('Novo token gerado para ' + nome + '. O link será criado quando o app estiver publicado.');
+    return;
+  }
+  sh.getRange(linha, 6).setValue(url + '?id=' + token);
+  SpreadsheetApp.flush();
+
+  const f = lerFuncionarios_().filter(function (x) { return x.linha === linha; })[0];
+  if (f && f.ativo && f.email && confirmar_('Enviar o novo link por e-mail para ' + f.email + '?')) {
+    enviarLinks_([f], cfg, url, true);
+    alerta_('Novo link enviado para ' + f.email + '.');
+  } else {
+    alerta_('Novo link gerado para ' + nome + ' (coluna F), sem envio de e-mail.');
+  }
+}
+
+/* =========================================================================
+ * WEB APP
+ * ========================================================================= */
+
+/**
+ * GET ?api=dados&id=TOKEN  -> JSON com os dados da tela (usado pela página externa)
+ * GET ?id=TOKEN            -> tela servida pelo próprio Apps Script (alternativa)
+ */
+function doGet(e) {
+  const p = (e && e.parameter) || {};
+  const token = String(p.id || '').trim();
+  if (p.api === 'dados') {
+    try { return json_(montarDados_(token)); }
+    catch (err) { return json_({ erro: 'Não foi possível carregar seus dados. Tente novamente em instantes.' }); }
+  }
+  const t = HtmlService.createTemplateFromFile('Index');
+  t.dados = JSON.stringify(montarDados_(token)).replace(/</g, '\\u003c');
+  return t.evaluate()
+    .setTitle('Registro de horas | Prefácio')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+function montarDados_(token) {
+  const func = buscarFuncionario_(token);
+  if (!func) return { erro: 'Link inválido ou desativado. Procure o RH.' };
+  if (ehExclusivo_(func)) {
+    return { erro: 'Você está cadastrado(a) como exclusivo(a) de um contrato. Seu registro é feito automaticamente; não é preciso preencher.' };
+  }
+  if (registraPeloCange_(func)) {
+    return { erro: 'Suas horas são registradas pelo Cange. Não é preciso preencher este formulário.' };
+  }
+  if (semRegistroDeHoras_(func)) {
+    return { erro: 'Sua área não registra horas por cliente. Não é preciso preencher este formulário.' };
+  }
+
+  const cfg = lerConfig_();
+  const ref = mesReferencia_();
+  const todosClientes = lerClientes_();
+  const ativos = todosClientes.filter(function (c) { return c.ativo; });
+  const codigosAtivos = {};
+  ativos.forEach(function (c) { codigosAtivos[c.codigo] = true; });
+
+  const meus = lerVigentes_().filter(function (l) { return l.email === func.email; });
+  const doMes = meus.filter(function (l) { return l.mes === ref.chave; });
+
+  let base = doMes;
+  let origem = 'mes';
+  if (!doMes.length && meus.length) {
+    const ultimoMes = meus.map(function (l) { return l.mes; }).sort().pop();
+    base = meus.filter(function (l) { return l.mes === ultimoMes; });
+    origem = 'anterior';
+  }
+
+  return {
+    token: token,
+    nome: func.nome,
+    mes: ref.rotulo,
+    situacao: situacaoPeriodo_(cfg),
+    prazo: textoPrazo_(cfg),
+    clientes: ativos.map(function (c) { return { codigo: c.codigo, nome: c.nome }; }),
+    linhas: base
+      .filter(function (l) { return codigosAtivos[l.codigo]; })
+      .map(function (l) { return { codigo: l.codigo, pct: Math.round(l.pct * 1000) / 10 }; }),
+    origem: base.length ? origem : 'vazio',
+    contato: String(cfg['Responder para'] || '').trim(),
+    ultimoEnvio: doMes.length ? formatarData_(doMes[0].data) : ''
+  };
+}
+
+/** POST com corpo JSON { acao: 'salvar', token, linhas } (usado pela página externa). */
+function doPost(e) {
+  try {
+    const corpo = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (corpo.acao !== 'salvar') return json_({ ok: false, erro: 'Ação inválida.' });
+    return json_({ ok: true, resultado: salvarLancamento(corpo.token, corpo.linhas) });
+  } catch (err) {
+    return json_({ ok: false, erro: err && err.message ? err.message : String(err) });
+  }
+}
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/** Chamado pela tela de lançamento. */
+function salvarLancamento(token, linhas) {
+  token = String(token || '').trim();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  let resumo, func, ref, fora;
+  try {
+    func = buscarFuncionario_(token);
+    if (!func) throw new Error('Link inválido ou desativado. Procure o RH.');
+    if (ehExclusivo_(func)) throw new Error('Seu registro é automático (funcionário exclusivo de contrato).');
+    if (registraPeloCange_(func)) throw new Error('Suas horas são registradas pelo Cange. Não é preciso preencher este formulário.');
+    if (semRegistroDeHoras_(func)) throw new Error('Sua área não registra horas por cliente. Não é preciso preencher este formulário.');
+
+    const cfg = lerConfig_();
+    ref = mesReferencia_();
+    const sit = situacaoPeriodo_(cfg);
+    if (sit === 'fechado') {
+      throw new Error('O lançamento de ' + ref.rotulo + ' está encerrado. Procure o RH.');
+    }
+    fora = sit === 'atrasado';
+
+    resumo = validarLinhas_(linhas);
+
+    const sh = planilha_().getSheetByName(ABAS.LANC);
+    if (sh.getLastRow() > 1) {
+      const dados = sh.getRange(2, 1, sh.getLastRow() - 1, CAB.LANC.length).getValues();
+      dados.forEach(function (l, i) {
+        if (String(l[L.EMAIL]).toLowerCase() === func.email && String(l[L.MES]) === ref.chave && l[L.SIT] === 'Vigente') {
+          sh.getRange(i + 2, L.SIT + 1).setValue('Substituído');
+        }
+      });
+    }
+
+    const agora = new Date();
+    const id = Utilities.getUuid().slice(0, 8);
+    const novas = resumo.map(function (r) {
+      return [agora, ref.chave, func.nome, func.email, r.codCliente, r.nomeCliente, r.codigo, r.servico,
+              r.pct / 100, id, 'Vigente', fora ? 'Sim' : 'Não'];
+    });
+    const ini = sh.getLastRow() + 1;
+    sh.getRange(ini, L.MES + 1, novas.length, 1).setNumberFormat('@');
+    sh.getRange(ini, L.CONTRATO + 1, novas.length, 1).setNumberFormat('@');
+    sh.getRange(ini, 1, novas.length, CAB.LANC.length).setValues(novas);
+    sh.getRange(ini, 1, novas.length, 1).setNumberFormat('dd/MM/yyyy HH:mm');
+    sh.getRange(ini, L.PCT + 1, novas.length, 1).setNumberFormat('0.0%');
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+
+  try { enviarConfirmacao_(func, ref, resumo, fora); } catch (e) { console.error('Confirmação: ' + e); }
+  try { atualizarPainel(); } catch (e) { console.error('Painel: ' + e); }
+  try { atualizarConsolidado(); } catch (e) { console.error('Consolidado: ' + e); }
+  try { atualizarTotais(); } catch (e) { console.error('Totais: ' + e); }
+  try { atualizarPorCliente(); } catch (e) { console.error('Por cliente: ' + e); }
+
+  return { mes: ref.rotulo, resumo: resumo, fora: fora };
+}
+
+/** Limite de segurança por linha, só para barrar erro de digitação (ex.: 1000 em vez de 10). */
+const PCT_MAX_LINHA = 200;
+
+function validarLinhas_(linhas) {
+  if (!Array.isArray(linhas) || !linhas.length) throw new Error('Informe ao menos um cliente.');
+  const mapa = {}, contratos = {};
+  lerClientes_().forEach(function (c) { if (c.ativo) { mapa[c.codigo] = c.nome; contratos[c.codigo] = c; } });
+  const vistos = {};
+  let total = 0;
+  const saida = linhas.map(function (l) {
+    const codigo = String(l.codigo || '').trim();
+    const pct = Math.round(Number(l.pct) * 10) / 10;
+    if (!mapa[codigo]) throw new Error('Contrato inválido ou encerrado: ' + codigo + '. Recarregue a página.');
+    if (vistos[codigo]) throw new Error('Cliente repetido: ' + mapa[codigo]);
+    if (!(pct > 0 && pct <= PCT_MAX_LINHA)) {
+      throw new Error('Percentual inválido para ' + mapa[codigo] + ' (informe de 0,1 a ' + PCT_MAX_LINHA + '%).');
+    }
+    vistos[codigo] = true;
+    total += pct;
+    const c = contratos[codigo];
+    return { codigo: codigo, cliente: mapa[codigo], pct: pct,
+             codCliente: c.codCliente, nomeCliente: c.cliente, servico: c.servico };
+  });
+  // Regra v1.2: o total pode ficar abaixo ou acima de 100% (sem bloqueio).
+  return saida.sort(function (a, b) { return b.pct - a.pct; });
+}
+
+/* =========================================================================
+ * PAINEL DO RH
+ * ========================================================================= */
+
+function atualizarPainel() {
+  const ss = planilha_();
+  const sh = ss.getSheetByName(ABAS.PAINEL) || ss.insertSheet(ABAS.PAINEL);
+  const cfg = lerConfig_();
+  const ref = mesReferencia_();
+  const sit = situacaoPeriodo_(cfg);
+
+  const envios = {};
+  lerVigentes_().forEach(function (l) {
+    if (l.mes !== ref.chave) return;
+    if (!envios[l.email]) envios[l.email] = { data: l.data, fora: l.fora, n: 0 };
+    envios[l.email].n++;
+  });
+
+  // Tabela em formato de base: cabeçalho na linha 1, uma linha por funcionário, sem linhas soltas.
+  const funcs = lerFuncionarios_().filter(function (f) { return f.ativo && !foraDoApp_(f, cfg); });
+  const linhas = funcs.map(function (f) {
+    const e = envios[f.email];
+    return [ref.chave, f.nome, f.email, f.area, e ? 'Enviado' : 'Pendente',
+            e ? e.data : '', e ? e.n : '', e ? (e.fora ? 'Sim' : 'Não') : ''];
+  }).sort(function (a, b) {
+    return a[4] === b[4] ? a[1].localeCompare(b[1]) : (a[4] === 'Pendente' ? -1 : 1);
+  });
+
+  const enviados = linhas.filter(function (l) { return l[4] === 'Enviado'; }).length;
+  const rotSit = { aberto: 'Aberto até ' + textoPrazo_(cfg),
+                   atrasado: 'Prazo encerrado, aceitando fora do prazo',
+                   fechado: 'Encerrado' }[sit];
+
+  sh.clear();
+  const cab = ['Mês ref.', 'Funcionário', 'E-mail', 'Área', 'Status', 'Enviado em', 'Nº de clientes', 'Fora do prazo'];
+  sh.getRange(1, 1, 1, cab.length).setValues([cab])
+    .setFontWeight('bold').setBackground(COR_ESCURA).setFontColor('#ffffff');
+  if (linhas.length) {
+    sh.getRange(2, 1, linhas.length, 1).setNumberFormat('@');
+    sh.getRange(2, 1, linhas.length, cab.length).setValues(linhas);
+    sh.getRange(2, 6, linhas.length, 1).setNumberFormat('dd/MM/yyyy HH:mm');
+    sh.getRange(2, 5, linhas.length, 1).setBackgrounds(linhas.map(function (l) {
+      return [l[4] === 'Enviado' ? '#d9ead3' : '#f4cccc'];
+    }));
+  }
+
+  // Resumo para leitura humana, separado da tabela por uma coluna vazia (I).
+  const resumo = [
+    ['Resumo', ''],
+    ['Mês de referência', ref.rotulo],
+    ['Situação', rotSit],
+    ['Enviados', enviados + ' de ' + linhas.length],
+    ['Atualizado em', formatarData_(new Date())]
+  ];
+  sh.getRange(1, 10, resumo.length, 2).setValues(resumo);
+  sh.getRange(1, 10, 1, 2).setFontWeight('bold').setBackground(COR_ESCURA).setFontColor('#ffffff');
+  sh.getRange(2, 10, resumo.length - 1, 1).setFontWeight('bold');
+
+  sh.setFrozenRows(1);
+  sh.setColumnWidth(1, 90).setColumnWidth(2, 240).setColumnWidth(3, 260).setColumnWidth(4, 140)
+    .setColumnWidth(6, 140).setColumnWidth(9, 30).setColumnWidth(10, 150).setColumnWidth(11, 300);
+}
+
+/* =========================================================================
+ * CONSOLIDADO
+ * ========================================================================= */
+
+/**
+ * Reescreve a aba Consolidado com os lançamentos vigentes de todos os meses.
+ * Coluna "Horas": app = percentual × horas previstas do funcionário no mês (aba Ponto, dias trabalhados);
+ * Cange = horas registradas no Cange (o percentual é calculado sobre as horas previstas).
+ * Fica em branco quando o ponto daquele funcionário/mês ainda não foi importado.
+ */
+function atualizarConsolidado() {
+  const ss = planilha_();
+  const sh = ss.getSheetByName(ABAS.CONSOL) || ss.insertSheet(ABAS.CONSOL);
+  const cab = ['Mês ref.', 'Funcionário', 'E-mail', 'Código cliente', 'Cliente', 'Contrato', 'Serviço',
+               'Percentual', 'Horas', 'Fora do prazo', 'Enviado em', 'Origem'];
+  const linhas = linhasConsolidadas_().map(function (l) {
+    return [l.mes, l.nome, l.email, l.codCliente, l.cliente, l.codigo, l.servico, l.pct, l.horas, l.fora, l.data, l.origem];
+  }).sort(function (a, b) {
+    if (a[0] !== b[0]) return a[0] < b[0] ? 1 : -1;           // mês mais recente primeiro
+    if (a[1] !== b[1]) return String(a[1]).localeCompare(String(b[1]));
+    return (Number(b[8]) || 0) - (Number(a[8]) || 0);           // mais horas primeiro
+  });
+
+  sh.clear();
+  sh.getRange(1, 1, 1, cab.length).setValues([cab])
+    .setFontWeight('bold').setBackground(COR_ESCURA).setFontColor('#ffffff');
+  sh.setFrozenRows(1);
+  if (linhas.length) {
+    sh.getRange(2, 1, linhas.length, 1).setNumberFormat('@');
+    sh.getRange(2, 6, linhas.length, 1).setNumberFormat('@');
+    sh.getRange(2, 1, linhas.length, cab.length).setValues(linhas);
+    sh.getRange(2, 8, linhas.length, 1).setNumberFormat('0.0%');
+    sh.getRange(2, 9, linhas.length, 1).setNumberFormat('0.00');
+    sh.getRange(2, 11, linhas.length, 1).setNumberFormat('dd/MM/yyyy HH:mm');
+  }
+  sh.setColumnWidth(1, 90).setColumnWidth(2, 240).setColumnWidth(3, 260).setColumnWidth(4, 110)
+    .setColumnWidth(5, 280).setColumnWidth(6, 130).setColumnWidth(7, 280).setColumnWidth(9, 80).setColumnWidth(11, 140).setColumnWidth(12, 80);
+}
+
+/** Mapa "aaaa-MM|e-mail" -> horas previstas nos dias trabalhados (aba Ponto). */
+/** Mapa "aaaa-MM|e-mail" -> { prev, trab } (aba Ponto). */
+function horasPonto_() {
+  const sh = planilha_().getSheetByName(ABAS.PONTO);
+  const mapa = {};
+  if (!sh || sh.getLastRow() < 2) return mapa;
+  const cab = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(function (c) { return String(c).trim(); });
+  const iMes = cab.indexOf('Mês ref.'), iEmail = cab.indexOf('E-mail'),
+        iPrev = cab.indexOf('Horas previstas'), iTrab = cab.indexOf('Horas trabalhadas');
+  if (iMes < 0 || iEmail < 0 || iPrev < 0 || iTrab < 0) return mapa;
+  sh.getRange(2, 1, sh.getLastRow() - 1, cab.length).getValues().forEach(function (l) {
+    const email = String(l[iEmail]).trim().toLowerCase();
+    const prev = Number(l[iPrev]);
+    if (email && prev > 0) mapa[String(l[iMes]).trim() + '|' + email] = { prev: prev, trab: Number(l[iTrab]) || 0 };
+  });
+  return mapa;
+}
+
+function horasPrevistasPonto_() {
+  const sh = planilha_().getSheetByName(ABAS.PONTO);
+  const mapa = {};
+  if (!sh || sh.getLastRow() < 2) return mapa;
+  const cab = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(function (c) { return String(c).trim(); });
+  const iMes = cab.indexOf('Mês ref.'), iEmail = cab.indexOf('E-mail'), iPrev = cab.indexOf('Horas previstas');
+  if (iMes < 0 || iEmail < 0 || iPrev < 0) return mapa;
+  sh.getRange(2, 1, sh.getLastRow() - 1, cab.length).getValues().forEach(function (l) {
+    const email = String(l[iEmail]).trim().toLowerCase();
+    const prev = Number(l[iPrev]);
+    if (email && prev > 0) mapa[String(l[iMes]).trim() + '|' + email] = prev;
+  });
+  return mapa;
+}
+
+/* =========================================================================
+ * TOTAIS MENSAIS (excedente acima de 100% = custo da Prefácio)
+ * ========================================================================= */
+
+/**
+ * Reescreve a aba "Totais mensais": uma linha por funcionário e mês, a partir dos lançamentos vigentes.
+ * Excedente = parte do total que passa de 100% (custo assumido pela Prefácio). Os percentuais por
+ * cliente não são alterados. Abaixo de 100% fica registrado como lançado (o cruzamento com o ponto é feito depois).
+ */
+function atualizarTotais() {
+  const ss = planilha_();
+  const sh = ss.getSheetByName(ABAS.TOTAIS) || ss.insertSheet(ABAS.TOTAIS);
+  const cab = ['Mês ref.', 'Funcionário', 'E-mail', 'Nº de clientes', 'Total lançado',
+               'Excedente (custo Prefácio)', 'Situação', 'Enviado em', 'Origem'];
+
+  const grupos = {};
+  linhasConsolidadas_().forEach(function (l) {
+    const k = l.mes + '|' + l.email;
+    if (!grupos[k]) grupos[k] = { mes: l.mes, nome: l.nome, email: l.email, n: 0, total: 0, semBase: false, data: l.data, origem: l.origem };
+    grupos[k].n++;
+    if (l.pct === '') grupos[k].semBase = true; else grupos[k].total += l.pct;
+  });
+
+  const linhas = Object.keys(grupos).map(function (k) {
+    const g = grupos[k];
+    if (g.semBase) return [g.mes, g.nome, g.email, g.n, '', '', 'Sem ponto importado', g.data, g.origem];
+    const total = Math.round(g.total * 1000) / 1000;            // evita resíduo de ponto flutuante
+    const excedente = total > 1 ? Math.round((total - 1) * 1000) / 1000 : 0;
+    const situacao = total > 1 ? 'Acima de 100%' : (total < 1 ? 'Abaixo de 100%' : '100%');
+    return [g.mes, g.nome, g.email, g.n, total, excedente, situacao, g.data, g.origem];
+  }).sort(function (a, b) {
+    if (a[0] !== b[0]) return a[0] < b[0] ? 1 : -1;             // mês mais recente primeiro
+    return String(a[1]).localeCompare(String(b[1]));
+  });
+
+  sh.clear();
+  sh.getRange(1, 1, 1, cab.length).setValues([cab])
+    .setFontWeight('bold').setBackground(COR_ESCURA).setFontColor('#ffffff');
+  sh.setFrozenRows(1);
+  if (linhas.length) {
+    sh.getRange(2, 1, linhas.length, 1).setNumberFormat('@');
+    sh.getRange(2, 1, linhas.length, cab.length).setValues(linhas);
+    sh.getRange(2, 5, linhas.length, 2).setNumberFormat('0.0%');
+    sh.getRange(2, 8, linhas.length, 1).setNumberFormat('dd/MM/yyyy HH:mm');
+    sh.getRange(2, 7, linhas.length, 1).setBackgrounds(linhas.map(function (l) {
+      return [l[6] === 'Acima de 100%' ? '#fce5cd' : (l[6] === '100%' ? '#d9ead3' : '#fff2cc')];
+    }));
+  }
+  sh.setColumnWidth(1, 90).setColumnWidth(2, 240).setColumnWidth(3, 260).setColumnWidth(4, 110)
+    .setColumnWidth(5, 110).setColumnWidth(6, 190).setColumnWidth(7, 140).setColumnWidth(8, 140);
+}
+
+/* =========================================================================
+ * HORAS POR CLIENTE (por área)
+ * ========================================================================= */
+
+/** Ordem preferida das colunas de área; outras áreas do cadastro vêm depois, em ordem alfabética. */
+const ORDEM_AREAS = ['Coordenação', 'Atendimento', 'Arte', 'Assessoria de Imprensa', 'NID'];
+
+/**
+ * Reescreve a aba "Horas por cliente": uma linha por mês, cliente e contrato, com as horas do Consolidado
+ * somadas por área do funcionário (coluna C de Funcionarios) e o total. Áreas listadas em
+ * Config > "Áreas fora de Horas por cliente" (padrão: Diretoria, Gerência, Administrativo) não entram.
+ * Lançamentos sem horas (funcionário sem ponto importado) não somam e são contados na última coluna.
+ */
+function atualizarPorCliente() {
+  const ss = planilha_();
+  const sh = ss.getSheetByName(ABAS.POR_CLIENTE) || ss.insertSheet(ABAS.POR_CLIENTE);
+
+  const fora = areasConfig_(lerConfig_(), 'Áreas fora de Horas por cliente');
+  const areaPorEmail = {}, areasCadastro = {};
+  lerFuncionarios_().forEach(function (f) {
+    const a = limpar_(f.area) || 'Sem área';
+    areaPorEmail[f.email] = a;
+    if (fora.indexOf(normNome_(a)) < 0) areasCadastro[normNome_(a)] = a;
+  });
+  const areas = [];
+  ORDEM_AREAS.forEach(function (a) {
+    const k = normNome_(a);
+    if (areasCadastro[k]) { areas.push(areasCadastro[k]); delete areasCadastro[k]; }
+  });
+  Object.keys(areasCadastro).map(function (k) { return areasCadastro[k]; })
+    .sort(function (a, b) { return a.localeCompare(b, 'pt-BR'); })
+    .forEach(function (a) { areas.push(a); });
+
+  const grupos = {};
+  linhasConsolidadas_().forEach(function (l) {
+    const k = l.mes + '|' + l.cliente + '|' + l.codigo;
+    const g = grupos[k] || (grupos[k] = { mes: l.mes, cliente: l.cliente, codigo: l.codigo, porArea: {}, total: 0, semHoras: 0 });
+    const area = areaPorEmail[l.email] || 'Sem área';
+    if (fora.indexOf(normNome_(area)) >= 0) return;          // Diretoria, Gerência, Administrativo...
+    if (areas.indexOf(area) < 0) areas.push(area);
+    if (l.horas === '' || l.horas === null) { g.semHoras++; return; }
+    g.porArea[area] = (g.porArea[area] || 0) + Number(l.horas);
+    g.total += Number(l.horas);
+  });
+
+  const r2 = function (v) { return Math.round(v * 100) / 100; };
+  const linhas = Object.keys(grupos).map(function (k) {
+    const g = grupos[k];
+    return [g.mes, g.cliente, g.codigo]
+      .concat(areas.map(function (a) { return g.porArea[a] ? r2(g.porArea[a]) : 0; }))
+      .concat([r2(g.total), g.semHoras || '']);
+  }).sort(function (a, b) {
+    if (a[0] !== b[0]) return a[0] < b[0] ? 1 : -1;               // mês mais recente primeiro
+    if (a[1] !== b[1]) return String(a[1]).localeCompare(String(b[1]), 'pt-BR');
+    return String(a[2]).localeCompare(String(b[2]));
+  });
+
+  const cab = ['Mês ref.', 'Cliente', 'Contrato']
+    .concat(areas.map(function (a) { return 'Horas ' + a; }))
+    .concat(['Horas totais', 'Lançamentos sem horas']);
+  sh.clear();
+  sh.getRange(1, 1, 1, cab.length).setValues([cab])
+    .setFontWeight('bold').setBackground(COR_ESCURA).setFontColor('#ffffff').setWrap(true);
+  sh.setFrozenRows(1);
+  sh.setFrozenColumns(3);
+  if (linhas.length) {
+    sh.getRange(2, 1, linhas.length, 1).setNumberFormat('@');
+    sh.getRange(2, 3, linhas.length, 1).setNumberFormat('@');
+    sh.getRange(2, 1, linhas.length, cab.length).setValues(linhas);
+    sh.getRange(2, 4, linhas.length, areas.length + 1).setNumberFormat('0.00');
+    sh.getRange(2, 4 + areas.length, linhas.length, 1).setFontWeight('bold');
+  }
+  sh.setColumnWidth(1, 90).setColumnWidth(2, 300).setColumnWidth(3, 130);
+  for (let c = 4; c <= cab.length; c++) sh.setColumnWidth(c, 120);
+}
+
+function atualizarTudo() {
+  try { sincronizarFuncionarios_(); } catch (e) { alerta_('Não foi possível sincronizar os funcionários: ' + e.message); }
+  atualizarPainel();
+  atualizarConsolidado();
+  atualizarTotais();
+  atualizarPorCliente();
+  try { protegerAbas_(); } catch (e) { console.error('Proteção: ' + e); }
+  atualizarListaContratos();
+}
+
+/* =========================================================================
+ * LISTA DE CONTRATOS VIGENTES (lista suspensa de "Cliente Exclusivo")
+ * ========================================================================= */
+
+/** "INV-003-2026 | INVEST MINAS – COMUNICAÇÃO INTEGRADA" → "INV-003-2026". Aceita também só o código. */
+function codigoContrato_(v) {
+  return String(v || '').split('|')[0].trim();
+}
+
+/**
+ * Grava na aba oculta "Listas" os contratos vigentes hoje (ativos e com vigência não encerrada)
+ * e aplica a lista suspensa na coluna "Cliente Exclusivo" da aba Funcionarios.
+ */
+function atualizarListaContratos() {
+  const ss = planilha_();
+  const sh = ss.getSheetByName(ABAS.LISTAS) || ss.insertSheet(ABAS.LISTAS);
+  const cli = abaClientes_();
+  const hoje = new Date();
+  const inicioHoje = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate());
+  let itens = [];
+  if (cli && cli.getLastRow() > 1) {
+    itens = cli.getRange(2, 1, cli.getLastRow() - 1, CAB.CLIENTES.length).getValues()
+      .filter(function (l) {
+        const fim = lerData_(l[5]);
+        return String(l[0]).trim() && ativo_(l[6]) && (!fim || fim >= inicioHoje);
+      })
+      .map(function (l) {
+        const servico = limpar_(l[4]);
+        return String(l[0]).trim() + ' | ' + limpar_(l[1]) + (servico ? ' – ' + servico : '');
+      })
+      .sort(function (a, b) { return a.split(' | ')[1].localeCompare(b.split(' | ')[1], 'pt-BR'); });
+  }
+  sh.clear();
+  sh.getRange(1, 1).setValue('Contratos vigentes (gerado automaticamente; não editar)').setFontWeight('bold');
+  if (itens.length) sh.getRange(2, 1, itens.length, 1).setValues(itens.map(function (i) { return [i]; }));
+  sh.setColumnWidth(1, 520);
+  if (!sh.isSheetHidden()) sh.hideSheet();
+
+  const fun = ss.getSheetByName(ABAS.FUNC);
+  if (fun && !idPlanilhaColaboradores_(lerConfig_())) {
+    fun.getRange('I2:I1000').setDataValidation(SpreadsheetApp.newDataValidation()
+      .requireValueInRange(sh.getRange('A2:A1000'), true)
+      .setAllowInvalid(false)
+      .setHelpText('Escolha o contrato vigente. Use apenas para Alocação = Exclusivo.')
+      .build());
+  }
+}
+
+/* =========================================================================
+ * E-MAILS
+ * ========================================================================= */
+
+function enviarConvites() {
+  const cfg = lerConfig_();
+  const ref = mesReferencia_();
+  const url = urlLinks_(cfg);
+  let n = 0;
+  alvos_(false).forEach(function (f) {
+    enviarEmail_(cfg, f.email, 'Registro de horas por cliente: ' + ref.rotulo,
+      emailHtml_('Olá, ' + primeiroNome_(f.nome) + '.',
+        ['Já está aberto o registro das suas horas por cliente referente a <b>' + ref.rotulo + '</b>.',
+         'O prazo vai até <b>' + textoPrazo_(cfg) + '</b>. Os clientes do seu último lançamento já aparecem ' +
+         'preenchidos; basta conferir, ajustar e enviar.'],
+        url + '?id=' + f.token, 'Fazer meu registro'));
+    n++;
+  });
+  return n;
+}
+
+function enviarLembretes() {
+  const cfg = lerConfig_();
+  const ref = mesReferencia_();
+  const url = urlLinks_(cfg);
+  let n = 0;
+  alvos_(true).forEach(function (f) {
+    enviarEmail_(cfg, f.email, 'Lembrete: registro de horas de ' + ref.rotulo,
+      emailHtml_('Olá, ' + primeiroNome_(f.nome) + '.',
+        ['Ainda não recebemos seu registro de horas por cliente referente a <b>' + ref.rotulo + '</b>.',
+         'O prazo termina em <b>' + textoPrazo_(cfg) + '</b>. Leva só um ou dois minutos.'],
+        url + '?id=' + f.token, 'Fazer meu registro'));
+    n++;
+  });
+  return n;
+}
+
+/** Funcionários ativos com e-mail e link. Se somentePendentes, exclui quem já enviou no mês. */
+function alvos_(somentePendentes) {
+  const ref = mesReferencia_();
+  const cfg = lerConfig_();
+  const enviaram = {};
+  if (somentePendentes) {
+    lerVigentes_().forEach(function (l) { if (l.mes === ref.chave) enviaram[l.email] = true; });
+  }
+  const lista = lerFuncionarios_().filter(function (f) {
+    return f.ativo && f.email && f.token && !enviaram[f.email] && !foraDoApp_(f, cfg);
+  });
+  const cota = MailApp.getRemainingDailyQuota();
+  if (lista.length > cota) {
+    throw new Error('Cota diária de e-mails insuficiente: ' + cota + ' disponíveis para ' + lista.length + ' envios.');
+  }
+  return lista;
+}
+
+function enviarConfirmacao_(func, ref, resumo, fora) {
+  const cfg = lerConfig_();
+  const tabela = '<table style="border-collapse:collapse;margin:8px 0 16px">' +
+    resumo.map(function (r) {
+      return '<tr><td style="padding:4px 16px 4px 0;border-bottom:1px solid #eee">' + esc_(r.cliente) +
+             '</td><td style="padding:4px 0;border-bottom:1px solid #eee;text-align:right"><b>' +
+             String(r.pct).replace('.', ',') + '%</b></td></tr>';
+    }).join('') +
+    '<tr><td style="padding:6px 16px 4px 0">Total</td><td style="padding:6px 0 4px;text-align:right"><b>' +
+    String(Math.round(resumo.reduce(function (s, r) { return s + r.pct; }, 0) * 10) / 10).replace('.', ',') +
+    '%</b></td></tr></table>';
+  const paragrafos = ['Recebemos seu registro de horas referente a <b>' + ref.rotulo + '</b>:' + tabela,
+                      'Se algo estiver errado, reabra seu link e envie novamente até o prazo. Vale sempre o último envio.'];
+  if (fora) paragrafos.push('Este envio foi registrado após o prazo de fechamento.');
+  enviarEmail_(cfg, func.email, 'Confirmação: registro de horas de ' + ref.rotulo,
+    emailHtml_('Olá, ' + primeiroNome_(func.nome) + '.', paragrafos, '', ''));
+}
+
+function enviarEmail_(cfg, para, assunto, html) {
+  MailApp.sendEmail({
+    to: para,
+    subject: assunto,
+    htmlBody: html,
+    name: String(cfg['Nome do remetente'] || 'Prefácio Comunicação'),
+    replyTo: String(cfg['Responder para'] || '')
+  });
+}
+
+function emailHtml_(saudacao, paragrafos, link, botao) {
+  return '<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;color:#2b2b2b;max-width:560px">' +
+    '<div style="background:' + COR_ESCURA + ';color:#fff;padding:14px 20px;font-weight:bold">' +
+    'Prefácio Comunicação | Registro de horas</div>' +
+    '<div style="padding:20px;border:1px solid #e5e5e5;border-top:0">' +
+    '<p>' + esc_(saudacao) + '</p>' +
+    paragrafos.map(function (p) { return '<p>' + p + '</p>'; }).join('') +
+    (link ? '<p style="margin:24px 0"><a href="' + link + '" style="background:#c8572f;color:#fff;' +
+            'padding:12px 22px;text-decoration:none;border-radius:4px;font-weight:bold">' + botao + '</a></p>' +
+            '<p style="font-size:12px;color:#777">Este link é pessoal. Não o encaminhe.</p>' : '') +
+    '</div></div>';
+}
+
+function primeiroNome_(nome) { return String(nome).split(' ')[0]; }
+
+function esc_(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/* =========================================================================
+ * PONTO (importação do CSV do RHiD)
+ * =========================================================================
+ * Pasta RHiD, em qualquer destes formatos (separador ";", uma linha por funcionário e dia):
+ *   RHiD > aaaa_MM.csv (arquivo nomeado com o mês)   |   RHiD > aaaa_MM > arquivo.csv   |   RHiD > aaaa > aaaa_MM > arquivo.csv
+ * Em cada pasta de mês vale o CSV mais recente. Um arquivo só é reimportado se mudar.
+ * CPF, PIS e demais dados pessoais do arquivo não são lidos nem gravados.
+ *
+ * Cálculo por funcionário no mês (100% = tempo trabalhado):
+ *   - Feriado, afastamentos ("Justificado ...": férias, atestado, folga-compensação etc.) e dias com "Falta"
+ *     ficam fora da base.
+ *   - Dia trabalhado: horas previstas da jornada do dia; horas trabalhadas = previstas + banco do dia.
+ *   - Ponto % = horas trabalhadas ÷ horas previstas nos dias trabalhados.
+ * O funcionário é identificado pelo nome, ignorando maiúsculas/minúsculas, acentos e espaços extras.
+ */
+
+function importarPontoManual() {
+  const r = importarPonto_(true);
+  atualizarConsolidado();
+  atualizarTotais();
+  atualizarPorCliente();
+  let msg = r.meses.length
+    ? 'Ponto importado: ' + r.meses.map(function (m) { return m.mes + ' (' + m.linhas + ' funcionários)'; }).join(', ') + '.'
+    : 'Nenhum arquivo de ponto encontrado.\n\nO que o script encontrou:\n' + r.diag.slice(0, 40).join('\n') +
+      '\n\nEsperado: arquivo 2026_10.csv dentro da pasta RHiD (ou uma pasta 2026_10 com o CSV dentro).';
+  if (r.naoIdentificados.length) {
+    msg += '\n\nNomes do ponto sem correspondência na aba Funcionarios (corrija o nome no cadastro):\n' +
+      r.naoIdentificados.slice(0, 20).map(function (n) { return '• ' + n; }).join('\n') +
+      (r.naoIdentificados.length > 20 ? '\n• ...' : '');
+  }
+  if (r.avisos.length) msg += '\n\nAvisos:\n' + r.avisos.join('\n');
+  alerta_(msg);
+}
+
+/** forcar = true reimporta todos os meses; false importa só arquivos novos ou alterados. */
+function importarPonto_(forcar) {
+  const cfg = lerConfig_();
+  const id = idPasta_(cfg['Pasta do ponto (RHiD)']);
+  if (!id) throw new Error('Informe a pasta do ponto (RHiD) na aba Config.');
+  const raiz = DriveApp.getFolderById(id);
+  const props = PropertiesService.getScriptProperties();
+  const res = { meses: [], naoIdentificados: [], avisos: [], diag: ['Pasta raiz: ' + raiz.getName()] };
+
+  const porMes = arquivosPorMes_(raiz, res.diag, ehArquivoPonto_);
+  if (abaPonto_(planilha_()).limpou) forcar = true;   // estrutura mudou: reimporta tudo
+
+  Object.keys(porMes).sort().forEach(function (chave) {
+    const arq = porMes[chave];
+    const assinatura = arq.getId() + '|' + arq.getLastUpdated().getTime();
+    if (!forcar && props.getProperty('ponto_' + chave) === assinatura) return;
+    const r = gravarPontoDoMes_(chave, arq);
+    props.setProperty('ponto_' + chave, assinatura);
+    res.meses.push({ mes: chave, linhas: r.linhas });
+    r.naoIdentificados.forEach(function (n) { if (res.naoIdentificados.indexOf(n) < 0) res.naoIdentificados.push(n); });
+    if (r.aviso) res.avisos.push(r.aviso);
+  });
+  if (res.naoIdentificados.length) console.warn('Ponto sem cadastro: ' + res.naoIdentificados.join('; '));
+  return res;
+}
+
+function idPasta_(v) {
+  const s = String(v || '').trim();
+  const m = s.match(/folders\/([A-Za-z0-9_-]+)/) || s.match(/[?&]id=([A-Za-z0-9_-]+)/);
+  return m ? m[1] : s;
+}
+
+/**
+ * Arquivos de uma pasta raiz por mês (chave aaaa-MM): arquivos nomeados aaaa_MM(.ext) direto na raiz
+ * e arquivos dentro de pastas aaaa_MM (até 3 níveis). Em cada mês vale o arquivo mais recente.
+ */
+function arquivosPorMes_(raiz, diag, aceita) {
+  const porMes = {};
+  const it = raiz.getFiles();
+  while (it.hasNext()) {
+    const f = it.next();
+    const m = f.getName().trim().match(/^(\d{4})[_-](\d{2})(\.[a-z]+)?$/i);
+    diag.push('  Arquivo: ' + f.getName() + ' [' + f.getMimeType() + ']' + (m ? '' : ' (ignorado: nome fora do padrão aaaa_MM)'));
+    if (!m || !aceita(f)) continue;
+    const chave = m[1] + '-' + m[2];
+    if (!porMes[chave] || f.getLastUpdated() > porMes[chave].getLastUpdated()) porMes[chave] = f;
+  }
+  encontrarPastasMes_(raiz, 0, diag).forEach(function (pm) {
+    const arq = arquivoMaisRecente_(pm.pasta, diag, aceita);
+    if (arq && (!porMes[pm.chave] || arq.getLastUpdated() > porMes[pm.chave].getLastUpdated())) porMes[pm.chave] = arq;
+  });
+  return porMes;
+}
+
+/**
+ * Procura, até 3 níveis abaixo da pasta raiz, pastas de mês com nome aaaa_MM (ou aaaa-MM).
+ * Assim funciona tanto com a raiz em RHiD quanto em RHiD > 2026.
+ */
+function encontrarPastasMes_(pasta, nivel, diag) {
+  const out = [];
+  if (nivel > 3) return out;
+  const it = pasta.getFolders();
+  while (it.hasNext()) {
+    const f = it.next();
+    const nome = f.getName().trim();
+    const m = nome.match(/^(\d{4})[_-](\d{2})$/);
+    if (nivel < 2) diag.push('  '.repeat(nivel + 1) + 'Subpasta: ' + nome);
+    if (m) out.push({ pasta: f, chave: m[1] + '-' + m[2] });
+    else out.push.apply(out, encontrarPastasMes_(f, nivel + 1, diag));
+  }
+  return out;
+}
+
+/** Arquivo de ponto mais recente da pasta: CSV (qualquer caixa na extensão) ou CSV convertido em Planilha Google. */
+function arquivoMaisRecente_(pasta, diag, aceita) {
+  let melhor = null;
+  const it = pasta.getFiles();
+  let vistos = 0;
+  while (it.hasNext()) {
+    const f = it.next();
+    vistos++;
+    const tipo = f.getMimeType();
+    const ok = aceita(f);
+    diag.push('      ' + pasta.getName() + ' > ' + f.getName() + ' [' + tipo + ']' + (ok ? '' : ' (ignorado)'));
+    if (!ok) continue;
+    if (!melhor || f.getLastUpdated() > melhor.getLastUpdated()) melhor = f;
+  }
+  if (!vistos) diag.push('      ' + pasta.getName() + ': pasta vazia');
+  return melhor;
+}
+
+function ehArquivoPonto_(f) {
+  const tipo = f.getMimeType();
+  return /\.csv$/i.test(f.getName()) || tipo === 'text/csv' || tipo === 'text/plain' ||
+         tipo === 'application/vnd.ms-excel' || tipo === MimeType.GOOGLE_SHEETS;
+}
+
+/** Linhas do arquivo de ponto como texto (CSV ou Planilha Google convertida). */
+function lerTabelaPonto_(arquivo) {
+  if (arquivo.getMimeType() === MimeType.GOOGLE_SHEETS) {
+    return SpreadsheetApp.openById(arquivo.getId()).getSheets()[0].getDataRange().getDisplayValues();
+  }
+  const texto = arquivo.getBlob().getDataAsString('UTF-8').replace(/^﻿/, '');
+  return Utilities.parseCsv(texto, ';');
+}
+
+/** Normaliza nome para comparação: minúsculas, sem acentos, espaços simples. */
+function normNome_(s) {
+  return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/** "08:30" / "-01:15" / "157:39" -> minutos. */
+function minutos_(s) {
+  const t = String(s || '').trim();
+  const m = t.match(/^(-?)(\d+):(\d{2})(?::\d{2})?$/);
+  if (!m) return 0;
+  const v = Number(m[2]) * 60 + Number(m[3]);
+  return m[1] ? -v : v;
+}
+
+/** "08:00-12:00 13:00-17:00" -> minutos previstos. */
+function minutosPrevistos_(s) {
+  let t = 0;
+  String(s || '').replace(/(\d{1,2}:\d{2})-(\d{1,2}:\d{2})/g, function (_, a, b) { t += minutos_(b) - minutos_(a); return ''; });
+  return t;
+}
+
+function horas_(min) { return Math.round(min / 60 * 100) / 100; }
+
+function gravarPontoDoMes_(chave, arquivo) {
+  const dados = lerTabelaPonto_(arquivo);
+  if (dados.length < 2) throw new Error('Arquivo de ponto vazio: ' + arquivo.getName());
+  const cab = dados[0].map(normNome_);
+  const col = function (nome) {
+    const i = cab.indexOf(normNome_(nome));
+    if (i < 0) throw new Error('Coluna "' + nome + '" não encontrada no arquivo ' + arquivo.getName());
+    return i;
+  };
+  const C = { nome: col('Nome do funcionário'), dia: col('Dia'), prev: col('Previsto'), ent: col('Entrada 1'),
+              banco: col('Banco Total'), saldo: col('Banco Saldo') };
+
+  const porNome = {};
+  const mesesNoArquivo = {};
+  dados.slice(1).forEach(function (l) {
+    const nome = limpar_(l[C.nome]);
+    const dia = String(l[C.dia] || '').trim().match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+    if (!nome || !dia) return;
+    mesesNoArquivo[dia[3] + '-' + dia[2]] = true;
+    const g = porNome[nome] || (porNome[nome] = { dias: 0, prev: 0, trab: 0, extra: 0, bancoMes: 0, afast: 0,
+                                                  motivos: {}, faltas: 0, saldo: '', ultimoDia: '' });
+    const ent = String(l[C.ent] || '').trim();
+    const p = minutosPrevistos_(l[C.prev]);
+    const b = minutos_(l[C.banco]);
+    const ordem = dia[3] + dia[2] + dia[1];
+    if (ordem >= g.ultimoDia) { g.ultimoDia = ordem; g.saldo = String(l[C.saldo] || '').trim(); }
+    g.bancoMes += b;
+    if (/^justificado/i.test(ent)) {
+      const motivo = ent.replace(/^justificado\s*/i, '').trim();
+      if (/feriado/i.test(motivo)) return;
+      g.afast++;
+      g.motivos[motivo] = (g.motivos[motivo] || 0) + 1;
+      return;
+    }
+    if (/^folga$/i.test(ent) && p === 0) return;
+    if (/^falta$/i.test(ent)) { g.faltas++; return; }
+    if (p === 0 && b === 0) return;
+    g.dias++; g.prev += p; g.trab += p + b; if (b > 0) g.extra += b;
+  });
+
+  const meses = Object.keys(mesesNoArquivo);
+  const aviso = (meses.length !== 1 || meses[0] !== chave)
+    ? 'A pasta ' + chave.replace('-', '_') + ' contém datas de ' + meses.join(', ') + ' (arquivo ' + arquivo.getName() + ').'
+    : '';
+
+  const funcs = {};
+  lerFuncionarios_().forEach(function (f) { funcs[normNome_(f.nome)] = f; });
+  const naoIdentificados = [];
+  const agora = new Date();
+  const linhas = Object.keys(porNome).sort(function (a, b) { return a.localeCompare(b, 'pt-BR'); }).map(function (nome) {
+    const g = porNome[nome];
+    const f = funcs[normNome_(nome)];
+    if (!f) naoIdentificados.push(nome);
+    const motivos = Object.keys(g.motivos).map(function (m) { return m + ' (' + g.motivos[m] + ')'; }).join(', ');
+    return [chave, f ? f.email : '', f ? f.nome : nome, g.dias, horas_(g.prev), horas_(g.trab),
+            g.prev ? Math.round(g.trab / g.prev * 1000) / 1000 : '', horas_(g.extra), horas_(g.bancoMes),
+            horas_(minutos_(g.saldo)), g.afast, motivos, g.faltas,
+            'RHiD: ' + arquivo.getName() + (f ? '' : ' | nome não encontrado em Funcionarios'), agora];
+  });
+
+  const sh = abaPonto_(planilha_()).sh;
+  // Remove as linhas já existentes deste mês e grava as novas.
+  if (sh.getLastRow() > 1) {
+    const atuais = sh.getRange(2, 1, sh.getLastRow() - 1, CAB.PONTO.length).getValues()
+      .filter(function (l) { return String(l[0]) !== chave && String(l[0]).trim(); });
+    sh.getRange(2, 1, sh.getLastRow() - 1, CAB.PONTO.length).clearContent();
+    if (atuais.length) {
+      sh.getRange(2, 1, atuais.length, 1).setNumberFormat('@');
+      sh.getRange(2, 1, atuais.length, CAB.PONTO.length).setValues(atuais);
+    }
+  }
+  if (linhas.length) {
+    const ini = sh.getLastRow() + 1;
+    sh.getRange(ini, 1, linhas.length, 1).setNumberFormat('@');
+    sh.getRange(ini, 1, linhas.length, CAB.PONTO.length).setValues(linhas);
+  }
+  if (sh.getLastRow() > 2) {
+    sh.getRange(2, 1, sh.getLastRow() - 1, CAB.PONTO.length).sort([{ column: 1, ascending: false }, { column: 3, ascending: true }]);
+  }
+  formatarAbaPonto_(sh);
+  return { linhas: linhas.length, naoIdentificados: naoIdentificados, aviso: aviso };
+}
+
+function formatarAbaPonto_(sh) {
+  sh.getRange('A2:A').setNumberFormat('@');
+  sh.getRange('E2:F').setNumberFormat('0.00');
+  sh.getRange('G2:G').setNumberFormat('0%');
+  sh.getRange('H2:J').setNumberFormat('0.00');
+  sh.getRange('O2:O').setNumberFormat('dd/MM/yyyy HH:mm');
+  sh.setColumnWidth(2, 240).setColumnWidth(3, 260).setColumnWidth(12, 220).setColumnWidth(14, 280);
+}
+
+/**
+ * Aba Ponto com o cabeçalho atual. Se a estrutura mudou (versão anterior), a aba é limpa,
+ * pois todo o conteúdo é regenerado a partir dos arquivos do RHiD.
+ */
+function abaPonto_(ss) {
+  let sh = ss.getSheetByName(ABAS.PONTO);
+  let limpou = false;
+  if (sh && sh.getLastRow() >= 1) {
+    const atual = sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getValues()[0]
+      .map(function (c) { return String(c).trim(); }).filter(String);
+    if (atual.join('|') !== CAB.PONTO.join('|')) { sh.clear(); limpou = sh.getLastRow() === 0 && atual.length > 0; }
+  }
+  sh = criarAba_(ss, ABAS.PONTO, CAB.PONTO);
+  return { sh: sh, limpou: limpou };
+}
+
+/* =========================================================================
+ * CANGE (horas da equipe de criação)
+ * =========================================================================
+ * Pasta Cange > aaaa_MM (arquivo .xlsx/.csv exportado do Cange, ou pasta aaaa_MM com o arquivo dentro).
+ * Colunas usadas: dataStart, email, durationFormated, CLIENTE, CONTRATO.
+ * - O mês vem das datas do próprio arquivo (dataStart). Se não bater com o nome do arquivo/pasta, há aviso.
+ * - O funcionário é identificado pelo e-mail (aba Funcionarios).
+ * - Contrato: o do Cange, se existir na aba Clientes; senão, pelo nome do cliente (contrato vigente no mês,
+ *   priorizando Comunicação Integrada e, havendo mais de um, o de ano mais recente no código).
+ * - "Sem Registro" vai para a Prefácio. Registros com menos de 1 minuto por cliente/mês são ignorados.
+ * - No Consolidado: Horas = horas do Cange; Percentual = horas ÷ horas previstas do ponto, arredondado
+ *   para inteiro (mínimo 1%). Se o funcionário enviou registro pelo app no mesmo mês, vale o app.
+ * Arquivos .xlsx exigem o serviço avançado "Drive API" ativado no editor (Serviços > Drive API).
+ */
+
+const CAB_CANGE = ['Mês ref.', 'E-mail', 'Funcionário', 'Cliente (Cange)', 'Contrato (Cange)', 'Código cliente',
+                   'Cliente', 'Contrato', 'Serviço', 'Horas', 'Situação', 'Arquivo', 'Importado em'];
+
+function importarCangeManual() {
+  const r = importarCange_(true);
+  atualizarConsolidado();
+  atualizarTotais();
+  atualizarPorCliente();
+  let msg = r.meses.length
+    ? 'Cange importado: ' + r.meses.map(function (m) { return m.mes + ' (' + m.linhas + ' linhas)'; }).join(', ') + '.'
+    : 'Nenhum arquivo do Cange encontrado.\n\nO que o script encontrou:\n' + r.diag.slice(0, 40).join('\n') +
+      '\n\nEsperado: arquivo 2026_10.xlsx (ou .csv) dentro da pasta Cange.';
+  if (r.avisos.length) msg += '\n\nAvisos:\n' + r.avisos.join('\n');
+  alerta_(msg);
+}
+
+function pastaCange_(cfg) {
+  const id = idPasta_(cfg['Pasta do Cange']);
+  if (id) return DriveApp.getFolderById(id);
+  const rhid = DriveApp.getFolderById(idPasta_(cfg['Pasta do ponto (RHiD)']));
+  const pais = rhid.getParents();
+  while (pais.hasNext()) {
+    const it = pais.next().getFoldersByName('Cange');
+    if (it.hasNext()) return it.next();
+  }
+  throw new Error('Pasta "Cange" não encontrada ao lado da pasta RHiD. Informe o link em Config > Pasta do Cange.');
+}
+
+function ehArquivoCange_(f) {
+  const t = f.getMimeType();
+  return /\.(xlsx|csv)$/i.test(f.getName()) || t === MimeType.GOOGLE_SHEETS || t === 'text/csv' ||
+         t === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+}
+
+function importarCange_(forcar) {
+  const cfg = lerConfig_();
+  const raiz = pastaCange_(cfg);
+  const props = PropertiesService.getScriptProperties();
+  const res = { meses: [], avisos: [], diag: ['Pasta raiz: ' + raiz.getName()] };
+  const porMes = arquivosPorMes_(raiz, res.diag, ehArquivoCange_);
+  Object.keys(porMes).sort().forEach(function (chaveArquivo) {
+    const arq = porMes[chaveArquivo];
+    const assinatura = arq.getId() + '|' + arq.getLastUpdated().getTime();
+    if (!forcar && props.getProperty('cange_' + chaveArquivo) === assinatura) return;
+    const r = gravarCangeDoArquivo_(chaveArquivo, arq);
+    props.setProperty('cange_' + chaveArquivo, assinatura);
+    r.meses.forEach(function (m) { res.meses.push({ mes: m, linhas: r.linhas }); });
+    res.avisos.push.apply(res.avisos, r.avisos);
+  });
+  return res;
+}
+
+/** Valores (getValues) e textos (getDisplayValues) da primeira aba do arquivo. */
+function lerTabelaCange_(arquivo) {
+  const t = arquivo.getMimeType();
+  if (t === 'text/csv' || /\.csv$/i.test(arquivo.getName())) {
+    const txt = arquivo.getBlob().getDataAsString('UTF-8').replace(/^﻿/, '');
+    const sep = (txt.split(/\r?\n/)[0].match(/;/g) || []).length > (txt.split(/\r?\n/)[0].match(/,/g) || []).length ? ';' : ',';
+    const d = Utilities.parseCsv(txt, sep);
+    return { valores: d, textos: d };
+  }
+  let idPlanilha = arquivo.getId(), temporario = null;
+  if (t !== MimeType.GOOGLE_SHEETS) {
+    if (typeof Drive === 'undefined') {
+      throw new Error('Para ler arquivos .xlsx do Cange, ative o serviço "Drive API" no editor do Apps Script (Serviços > + > Drive API).');
+    }
+    const meta = { mimeType: MimeType.GOOGLE_SHEETS, name: 'tmp_cange_' + arquivo.getName(), title: 'tmp_cange_' + arquivo.getName() };
+    const copia = Drive.Files.copy(meta, arquivo.getId(), { convert: true });
+    idPlanilha = temporario = copia.id;
+  }
+  try {
+    const rng = SpreadsheetApp.openById(idPlanilha).getSheets()[0].getDataRange();
+    return { valores: rng.getValues(), textos: rng.getDisplayValues() };
+  } finally {
+    if (temporario) { try { DriveApp.getFileById(temporario).setTrashed(true); } catch (e) { console.error(e); } }
+  }
+}
+
+/** "105:24:10" / "1:30:00" / "1:30" -> minutos. */
+function minutosDuracao_(s) {
+  const m = String(s || '').trim().match(/^(\d+):(\d{2})(?::(\d{2}))?$/);
+  return m ? Number(m[1]) * 60 + Number(m[2]) + Number(m[3] || 0) / 60 : 0;
+}
+
+/**
+ * Mês (aaaa-MM) a partir de dataStart. Se a data vier como texto (dd/mm/aaaa ou mm/dd/aaaa),
+ * usa dataEnd para desfazer a ambiguidade: o mês é a parte que se repete nas duas datas.
+ */
+function chaveMesData_(v, texto, vFim, textoFim) {
+  if (v instanceof Date && !isNaN(v)) return Utilities.formatDate(v, TZ, 'yyyy-MM');
+  const t = String(texto || v || '').trim();
+  let m = t.match(/^(\d{4})-(\d{2})-\d{2}/);
+  if (m) return m[1] + '-' + m[2];
+  m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (!m) return '';
+  let mes = Number(m[2]);                                     // padrão brasileiro: dd/mm/aaaa
+  if (mes > 12) mes = Number(m[1]);                           // claramente mm/dd/aaaa
+  else if (Number(m[1]) <= 12) {
+    const f = String(textoFim || vFim || '').trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    if (f && f[1] === m[1] && f[2] !== m[2]) mes = Number(m[1]); // mm/dd: o mês se repete na 1ª parte
+  }
+  return m[3] + '-' + ('0' + mes).slice(-2);
+}
+
+function gravarCangeDoArquivo_(chaveArquivo, arquivo) {
+  const tab = lerTabelaCange_(arquivo);
+  if (tab.valores.length < 2) throw new Error('Arquivo do Cange vazio: ' + arquivo.getName());
+  const cab = tab.textos[0].map(normNome_);
+  const col = function (nome) {
+    const i = cab.indexOf(normNome_(nome));
+    if (i < 0) throw new Error('Coluna "' + nome + '" não encontrada no arquivo ' + arquivo.getName());
+    return i;
+  };
+  const C = { data: col('dataStart'), fim: cab.indexOf(normNome_('dataEnd')), email: col('email'),
+              dur: col('durationFormated'), cli: col('CLIENTE'), contr: col('CONTRATO') };
+
+  const funcs = {};
+  lerFuncionarios_().forEach(function (f) { if (f.email) funcs[f.email] = f; });
+  const todos = lerClientes_();                // inclui inativos (para achar pelo código do contrato)
+  const porCodigo = {}, porNomeCli = {};
+  todos.forEach(function (c) {
+    porCodigo[c.codigo] = c;
+    (porNomeCli[normNome_(c.cliente)] = porNomeCli[normNome_(c.cliente)] || []).push(c);
+  });
+  const lerCli = abaClientes_();
+  const fimPorCodigo = {}, ativoPorCodigo = {};
+  if (lerCli && lerCli.getLastRow() > 1) {
+    lerCli.getRange(2, 1, lerCli.getLastRow() - 1, CAB.CLIENTES.length).getValues().forEach(function (l) {
+      fimPorCodigo[String(l[0]).trim()] = lerData_(l[5]);
+      ativoPorCodigo[String(l[0]).trim()] = ativo_(l[6]);
+    });
+  }
+  const anoCodigo = function (c) { const y = String(c).match(/20\d\d/g); return y ? Math.max.apply(null, y.map(Number)) : 0; };
+  const contratoPorNome = function (nome, mes) {
+    const cands = porNomeCli[normNome_(nome)] || [];
+    if (!cands.length) return null;
+    const ini = new Date(Number(mes.slice(0, 4)), Number(mes.slice(5, 7)) - 1, 1);
+    let vig = cands.filter(function (c) { const fim = fimPorCodigo[c.codigo]; return ativoPorCodigo[c.codigo] && (!fim || fim >= ini); });
+    if (!vig.length) vig = cands.slice();
+    const ci = vig.filter(function (c) { return normNome_(c.servico) === 'comunicacao integrada'; });
+    if (ci.length) vig = ci;
+    vig.sort(function (a, b) { return anoCodigo(b.codigo) - anoCodigo(a.codigo); });
+    return vig[0];
+  };
+
+  const grupos = {}, meses = {}, avisos = [];
+  const semCadastro = {};
+  for (let i = 1; i < tab.valores.length; i++) {
+    const v = tab.valores[i], t = tab.textos[i];
+    const email = String(t[C.email] || '').trim().toLowerCase();
+    const mes = chaveMesData_(v[C.data], t[C.data], C.fim >= 0 ? v[C.fim] : '', C.fim >= 0 ? t[C.fim] : '');
+    const min = minutosDuracao_(t[C.dur]);
+    if (!email || !mes || !min) continue;
+    meses[mes] = true;
+    let nomeCange = limpar_(t[C.cli]);
+    const contrCange = String(t[C.contr] || '').trim();
+    let c = null;
+    if (normNome_(nomeCange) === 'sem registro' || !nomeCange) nomeCange = 'PREFÁCIO';
+    else if (porCodigo[contrCange]) c = porCodigo[contrCange];
+    if (!c) c = contratoPorNome(nomeCange, mes);
+    const k = mes + '|' + email + '|' + (c ? c.codigo : 'X:' + normNome_(nomeCange));
+    const g = grupos[k] || (grupos[k] = { mes: mes, email: email, cliCange: nomeCange, contrCange: contrCange, c: c, min: 0 });
+    g.min += min;
+    if (!funcs[email]) semCadastro[email] = true;
+  }
+  const lista = Object.keys(meses).sort();
+  if (lista.join() !== chaveArquivo) {
+    avisos.push('O arquivo ' + arquivo.getName() + ' (pasta/nome ' + chaveArquivo.replace('-', '_') + ') contém horas de ' +
+                lista.join(', ') + '. Foi importado pelas datas do arquivo.');
+  }
+  if (Object.keys(semCadastro).length) {
+    avisos.push('E-mails do Cange sem cadastro em Funcionarios (não entram no Consolidado): ' + Object.keys(semCadastro).join(', '));
+  }
+
+  const agora = new Date();
+  const linhas = Object.keys(grupos).filter(function (k) { return grupos[k].min >= 1; }).map(function (k) {
+    const g = grupos[k], f = funcs[g.email], c = g.c;
+    const situacao = !f ? 'E-mail não cadastrado' : (c ? 'OK' : 'Cliente não encontrado na aba Clientes');
+    return [g.mes, g.email, f ? f.nome : '', g.cliCange, g.contrCange, c ? c.codCliente : '', c ? c.cliente : g.cliCange,
+            c ? c.codigo : '', c ? c.servico : '', Math.round(g.min / 60 * 100) / 100, situacao, arquivo.getName(), agora];
+  }).sort(function (a, b) { return a[2] === b[2] ? b[9] - a[9] : String(a[2]).localeCompare(String(b[2])); });
+
+  const ss = planilha_();
+  const sh = criarAba_(ss, ABAS.CANGE, CAB_CANGE);
+  if (sh.getLastRow() > 1) {
+    const manter = sh.getRange(2, 1, sh.getLastRow() - 1, CAB_CANGE.length).getValues()
+      .filter(function (l) { return String(l[0]).trim() && lista.indexOf(String(l[0])) < 0; });
+    sh.getRange(2, 1, sh.getLastRow() - 1, CAB_CANGE.length).clearContent();
+    if (manter.length) {
+      sh.getRange(2, 1, manter.length, 1).setNumberFormat('@');
+      sh.getRange(2, 1, manter.length, CAB_CANGE.length).setValues(manter);
+    }
+  }
+  if (linhas.length) {
+    const ini = sh.getLastRow() + 1;
+    sh.getRange(ini, 1, linhas.length, 1).setNumberFormat('@');
+    sh.getRange(ini, 8, linhas.length, 1).setNumberFormat('@');
+    sh.getRange(ini, 1, linhas.length, CAB_CANGE.length).setValues(linhas);
+  }
+  sh.getRange('J2:J').setNumberFormat('0.00');
+  sh.getRange('M2:M').setNumberFormat('dd/MM/yyyy HH:mm');
+  sh.setColumnWidth(2, 240).setColumnWidth(3, 220).setColumnWidth(4, 240).setColumnWidth(7, 240).setColumnWidth(9, 220).setColumnWidth(11, 220);
+  return { meses: lista, linhas: linhas.length, avisos: avisos };
+}
+
+/** Linhas do Cange (aba Cange) prontas para o Consolidado. */
+function lerCange_() {
+  const sh = planilha_().getSheetByName(ABAS.CANGE);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, CAB_CANGE.length).getValues()
+    .filter(function (l) { return String(l[0]).trim() && String(l[2]).trim(); })
+    .map(function (l) {
+      return { mes: String(l[0]).trim(), email: String(l[1]).trim().toLowerCase(), nome: l[2], codCliente: String(l[5]),
+               cliente: l[6], codigo: String(l[7]), servico: l[8], horas: Number(l[9]) || 0, data: l[12] };
     });
 }
 
-carregar();
-</script>
-</body>
-</html>
+/**
+ * Linhas do Consolidado: lançamentos do app + Cange (só para funcionário/mês sem envio pelo app).
+ * Cada linha: {mes, nome, email, codCliente, cliente, codigo, servico, pct, horas, fora, data, origem}.
+ */
+function linhasConsolidadas_() {
+  const base = horasPrevistasPonto_();
+  const app = lerVigentes_().map(function (l) {
+    const prev = base[l.mes + '|' + l.email];
+    return { mes: l.mes, nome: l.nome, email: l.email, codCliente: l.codCliente, cliente: l.cliente, codigo: l.codigo,
+             servico: l.servico, pct: l.pct, horas: prev ? Math.round(l.pct * prev * 100) / 100 : '',
+             fora: l.fora ? 'Sim' : 'Não', data: l.data, origem: 'App' };
+  });
+  const comApp = {};
+  app.forEach(function (l) { comApp[l.mes + '|' + l.email] = true; });
+  const cange = lerCange_().filter(function (l) { return !comApp[l.mes + '|' + l.email]; }).map(function (l) {
+    const prev = base[l.mes + '|' + l.email];
+    let pct = '';
+    if (prev) { pct = Math.round(l.horas / prev * 100) / 100; if (pct === 0 && l.horas > 0) pct = 0.01; }
+    return { mes: l.mes, nome: l.nome, email: l.email, codCliente: l.codCliente, cliente: l.cliente, codigo: l.codigo,
+             servico: l.servico, pct: pct, horas: l.horas, fora: '', data: l.data, origem: 'Cange' };
+  });
+  cange.forEach(function (l) { comApp[l.mes + '|' + l.email] = true; });
+  return app.concat(cange).concat(linhasExclusivos_(comApp));
+}
+
+/**
+ * Linhas automáticas dos funcionários exclusivos (Alocação = Exclusivo, ativos): uma por mês com ponto importado.
+ * Horas = horas trabalhadas; percentual = trabalhadas ÷ previstas (acima de 100% vira excedente em Totais mensais).
+ * Não gera se a pessoa já tiver linhas do app ou do Cange naquele mês.
+ * Sem Cliente Exclusivo, ou com contrato fora da planilha de clientes, a linha sai com o aviso no lugar do cliente.
+ */
+function linhasExclusivos_(jaTem) {
+  const ponto = horasPonto_();
+  const contratos = {};
+  lerClientes_().forEach(function (c) { contratos[c.codigo] = c; });
+  const exclusivos = {};
+  lerFuncionarios_().forEach(function (f) { if (f.ativo && f.email && ehExclusivo_(f)) exclusivos[f.email] = f; });
+  const out = [];
+  Object.keys(ponto).forEach(function (k) {
+    const mes = k.split('|')[0], email = k.split('|')[1];
+    const f = exclusivos[email];
+    if (!f || jaTem[k]) return;
+    const p = ponto[k];
+    const c = contratos[f.exclusivo];
+    const cliente = c ? c.cliente : (f.exclusivo ? '(contrato exclusivo não encontrado: ' + f.exclusivo + ')' : '(exclusivo sem Cliente Exclusivo)');
+    out.push({ mes: mes, nome: f.nome, email: email, codCliente: c ? c.codCliente : '', cliente: cliente,
+               codigo: c ? c.codigo : f.exclusivo, servico: c ? c.servico : '',
+               pct: Math.round(p.trab / p.prev * 1000) / 1000, horas: Math.round(p.trab * 100) / 100,
+               fora: '', data: '', origem: 'Exclusivo' });
+  });
+  return out;
+}
+
+/* =========================================================================
+ * FUNCIONÁRIOS: SINCRONIZAÇÃO COM A PLANILHA COLABORADORES
+ * ========================================================================= */
+
+function idPlanilhaColaboradores_(cfg) {
+  const v = String(cfg['Planilha de colaboradores'] || '').trim();
+  if (!v) return '';
+  const m = v.match(/\/d\/([A-Za-z0-9_-]+)/);
+  return m ? m[1] : v;
+}
+
+/** Gatilho instalável: roda quando a planilha Colaboradores é alterada. */
+function aoAlterarColaboradores() {
+  // Sem o ID da Gestão de Horas registrado, não faz nada (evita gravar na planilha Colaboradores).
+  if (!PropertiesService.getScriptProperties().getProperty('GESTAO_ID')) return;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return;
+  try {
+    sincronizarFuncionarios_();
+    atualizarPainel();
+  } finally { lock.releaseLock(); }
+}
+
+function sincronizarFuncionariosManual() {
+  const r = sincronizarFuncionarios_();
+  if (!r) { alerta_('Config > "Planilha de colaboradores" está em branco: o cadastro continua sendo feito na aba Funcionarios.'); return; }
+  atualizarPainel();
+  alerta_('Funcionários sincronizados: ' + r.total + ' da planilha Colaboradores' +
+          (r.novos.length ? '\n\nNovos (ainda sem link; use "2. Gerar links individuais"):\n• ' + r.novos.join('\n• ') : '') +
+          (r.saidas.length ? '\n\nNão estão mais na planilha Colaboradores (mantidos aqui como inativos):\n• ' + r.saidas.join('\n• ') : '') +
+          (r.avisos.length ? '\n\nAvisos:\n' + r.avisos.join('\n') : ''));
+}
+
+/**
+ * Copia o cadastro da planilha Colaboradores para a aba Funcionarios, mantendo Token, Link individual e
+ * Link enviado em de cada pessoa (chave: e-mail). Devolve null se a planilha não estiver configurada.
+ */
+function sincronizarFuncionarios_() {
+  const cfg = lerConfig_();
+  const id = idPlanilhaColaboradores_(cfg);
+  if (!id) return null;
+  let arq;
+  try { arq = SpreadsheetApp.openById(id); }
+  catch (e) { throw new Error('Não foi possível abrir a planilha Colaboradores (Config > Planilha de colaboradores). Confira o link e o acesso da conta.'); }
+  const nomeAba = String(cfg['Aba de colaboradores'] || '').trim();
+  const orig = nomeAba ? arq.getSheetByName(nomeAba) : arq.getSheets()[0];
+  if (!orig) throw new Error('A aba "' + nomeAba + '" não existe na planilha Colaboradores.');
+  const dados = orig.getDataRange().getValues();
+  if (dados.length < 1) throw new Error('A planilha Colaboradores está vazia.');
+
+  const cab = dados[0].map(normNome_);
+  const ic = function (nome, obrigatoria) {
+    const i = cab.indexOf(normNome_(nome));
+    if (i < 0 && obrigatoria) throw new Error('Coluna "' + nome + '" não encontrada na planilha Colaboradores.');
+    return i;
+  };
+  const C = { nome: ic('Nome', true), email: ic('E-mail', true), area: ic('Área'), ativo: ic('Ativo'),
+              aloc: ic('Alocação'), excl: ic('Cliente Exclusivo'), vinc: ic('Vínculo') };
+  const val = function (l, i) { return i < 0 ? '' : l[i]; };
+
+  const ss = planilha_();
+  const sh = criarAba_(ss, ABAS.FUNC, CAB.FUNC);
+  const n = CAB.FUNC.length;
+  const atuais = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, n).getValues() : [];
+  const sistema = {};                     // e-mail -> [token, link, enviado em]
+  atuais.forEach(function (l) {
+    const e = String(l[1]).trim().toLowerCase();
+    if (e) sistema[e] = { linha: l, visto: false };
+  });
+
+  const avisos = [], novos = [], saidas = [], vistos = {};
+  const linhas = [];
+  dados.slice(1).forEach(function (l, i) {
+    const nome = limpar_(val(l, C.nome));
+    const email = String(val(l, C.email) || '').trim().toLowerCase();
+    if (!nome && !email) return;
+    if (!email) { avisos.push('Linha ' + (i + 2) + ' (' + nome + '): sem e-mail, ignorada.'); return; }
+    if (vistos[email]) { avisos.push('E-mail repetido na planilha Colaboradores: ' + email + ' (vale a primeira linha).'); return; }
+    vistos[email] = true;
+    const ant = sistema[email];
+    if (ant) ant.visto = true; else novos.push(nome);
+    const ativoV = val(l, C.ativo);
+    linhas.push([nome, email, limpar_(val(l, C.area)), C.ativo < 0 ? true : ativo_(ativoV),
+                 ant ? ant.linha[4] : '', ant ? ant.linha[5] : '', ant ? ant.linha[6] : '',
+                 limpar_(val(l, C.aloc)) || 'Geral', String(val(l, C.excl) || '').trim(), limpar_(val(l, C.vinc))]);
+  });
+  // Quem saiu da planilha Colaboradores fica como inativo (preserva token e histórico).
+  Object.keys(sistema).forEach(function (e) {
+    const s = sistema[e];
+    if (s.visto) return;
+    const l = s.linha.slice();
+    if (ativo_(l[3])) saidas.push(l[0]);
+    l[3] = false;
+    linhas.push(l);
+  });
+  linhas.sort(function (a, b) {
+    if (ativo_(a[3]) !== ativo_(b[3])) return ativo_(a[3]) ? -1 : 1;
+    return String(a[0]).localeCompare(String(b[0]), 'pt-BR');
+  });
+
+  if (atuais.length) {
+    sh.getRange(2, 1, atuais.length, n).clearContent();
+    sh.getRange(2, 1, atuais.length, n).clearDataValidations();
+  }
+  if (linhas.length) {
+    sh.getRange(2, 1, linhas.length, n).clearDataValidations();
+    sh.getRange(2, 9, linhas.length, 1).setNumberFormat('@');
+    sh.getRange(2, 1, linhas.length, n).setValues(linhas);
+    sh.getRange(2, 4, linhas.length, 1).insertCheckboxes();
+    sh.getRange(2, 7, linhas.length, 1).setNumberFormat('dd/MM/yyyy HH:mm');
+  }
+  return { total: Object.keys(vistos).length, novos: novos, saidas: saidas, avisos: avisos };
+}
+
+/* =========================================================================
+ * PROTEÇÃO DAS ABAS GERADAS PELO SISTEMA
+ * ========================================================================= */
+
+const ABAS_PROTEGIDAS = [ABAS.LANC, ABAS.PAINEL, ABAS.CONSOL, ABAS.TOTAIS, ABAS.POR_CLIENTE, ABAS.PONTO, ABAS.CANGE, ABAS.LISTAS];
+const DESC_PROTECAO = 'Registro de horas: aba gerada pelo sistema. Não editar.';
+
+/**
+ * Protege as abas geradas pelo sistema: só o dono da planilha edita (o script roda como o dono,
+ * então continua gravando normalmente). Abas editáveis: Config e Funcionarios.
+ */
+function protegerAbas_() {
+  const ss = planilha_();
+  const dono = Session.getEffectiveUser();
+  let n = 0;
+  const lista = ABAS_PROTEGIDAS.slice();
+  if (idPlanilhaColaboradores_(lerConfig_())) lista.push(ABAS.FUNC);   // cópia sincronizada: não editar aqui
+  lista.forEach(function (nome) {
+    const sh = ss.getSheetByName(nome);
+    if (!sh) return;
+    const existentes = sh.getProtections(SpreadsheetApp.ProtectionType.SHEET);
+    const p = existentes.length ? existentes[0] : sh.protect();
+    p.setDescription(DESC_PROTECAO);
+    p.setWarningOnly(false);
+    p.addEditor(dono);
+    const outros = p.getEditors().filter(function (u) { return u.getEmail() !== dono.getEmail(); });
+    if (outros.length) p.removeEditors(outros);
+    if (p.canDomainEdit()) p.setDomainEdit(false);
+    n++;
+  });
+  return n;
+}
+
+function protegerAbasManual() {
+  const n = protegerAbas_();
+  alerta_(n + ' aba(s) protegida(s): ' + ABAS_PROTEGIDAS.join(', ') + '.\n\n' +
+          'Só ' + Session.getEffectiveUser().getEmail() + ' pode alterá-las. Config e Funcionarios continuam editáveis.');
+}
+
+/* =========================================================================
+ * AUTOMAÇÕES
+ * ========================================================================= */
+
+/** Executada todo dia pelo acionador. */
+function rotinaDiaria() {
+  try { sincronizarFuncionarios_(); } catch (e) { console.error('Funcionários: ' + e); }
+  const cfg = lerConfig_();
+  const dia = partesHoje_().dia;
+  if (diaDeEnvio_(cfg, 'Dia do convite', dia)) enviarConvites();
+  if (diaDeEnvio_(cfg, 'Dia do lembrete', dia)) enviarLembretes();
+  try { importarPonto_(false); } catch (e) { console.error('Ponto: ' + e); }
+  try { importarCange_(false); } catch (e) { console.error('Cange: ' + e); }
+  atualizarPainel();
+  atualizarConsolidado();
+  atualizarTotais();
+  atualizarPorCliente();
+  atualizarListaContratos();
+  try { protegerAbas_(); } catch (e) { console.error('Proteção: ' + e); }
+}
+
+function instalarAutomacoes() {
+  registrarPlanilhaGestao_();
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'rotinaDiaria') ScriptApp.deleteTrigger(t);
+  });
+  const hora = Math.min(23, Math.max(0, Number(lerConfig_()['Hora dos e-mails']) || 8));
+  ScriptApp.newTrigger('rotinaDiaria').timeBased().everyDays(1).atHour(hora).inTimezone(TZ).create();
+  let extra = '';
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'aoAlterarColaboradores') ScriptApp.deleteTrigger(t);
+  });
+  const idColab = idPlanilhaColaboradores_(lerConfig_());
+  if (idColab) {
+    ScriptApp.newTrigger('aoAlterarColaboradores').forSpreadsheet(idColab).onChange().create();
+    extra = '\nSincronização automática: a cada alteração na planilha Colaboradores.';
+  }
+  alerta_('Automação instalada: rotina diária por volta das ' + hora + 'h ' +
+          '(convite e lembrete, se ligados, importações e atualização das abas).' + extra);
+}
+
+function enviarConvitesManual() {
+  if (!confirmar_('Enviar agora o convite para TODOS os funcionários ativos?')) return;
+  alerta_(enviarConvites() + ' convite(s) enviado(s).');
+}
+
+function enviarLembretesManual() {
+  if (!confirmar_('Enviar agora o lembrete para quem ainda não lançou?')) return;
+  alerta_(enviarLembretes() + ' lembrete(s) enviado(s).');
+}
+
+/* =========================================================================
+ * UTILITÁRIOS DE INTERFACE
+ * ========================================================================= */
+
+function alerta_(msg) {
+  try { SpreadsheetApp.getUi().alert(msg); } catch (e) { console.log(msg); }
+}
+
+function confirmar_(msg) {
+  const ui = SpreadsheetApp.getUi();
+  return ui.alert('Confirmação', msg, ui.ButtonSet.YES_NO) === ui.Button.YES;
+}
